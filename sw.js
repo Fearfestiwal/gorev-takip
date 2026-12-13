@@ -1,7 +1,6 @@
 // Can Çerez 1978 - Service Worker
-const CACHE_NAME = 'can-cerez-v38';
+const CACHE_NAME = 'can-cerez-v39';
 const ASSETS_TO_CACHE = [
-  './',
   './index.html',
   './index.js',
   './yonetici.html',
@@ -12,7 +11,9 @@ const ASSETS_TO_CACHE = [
   './favicon.svg',
   './logo.svg',
   './icon-192.svg',
-  './icon-512.svg'
+  './icon-512.svg',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (e) => {
@@ -41,53 +42,97 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = e.request.url;
 
+  // Sadece http(s) isteklerini ele al
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    return;
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch (_) {
+    return;
+  }
+
   // 1. API veya harici bulut veritabanı istekleri daima doğrudan ağ üzerinden yapılsın
-  if (url.includes('/api/') || 
-      url.includes('extendsclass.com') || 
-      url.includes('supabase.co') || 
-      url.includes('firebaseio.com') || 
+  if (parsedUrl.pathname.startsWith('/api/') ||
+      url.includes('extendsclass.com') ||
+      url.includes('supabase.co') ||
+      url.includes('firebaseio.com') ||
       url.includes('firebasedatabase.app')) {
     e.respondWith(
-      fetch(e.request).catch(() => caches.match(e.request))
+      fetch(e.request).catch(() =>
+        new Response(JSON.stringify({ error: 'offline' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' }
+        })
+      )
     );
     return;
   }
 
-  // 2. HTML / Navigasyon istekleri (personel.html, yonetici.html, index.html):
-  // DAİMA NETWORK-FIRST (Önce internetten en güncel kodu al, internet yoksa çevrimdışı önbellekten aç)
-  const isHtml = e.request.mode === 'navigate' || 
-                 (e.request.method === 'GET' && e.request.headers.get('accept') && e.request.headers.get('accept').includes('text/html'));
+  // GET dışındaki veya farklı origin (harici CDN) isteklerini önbellekleme
+  if (e.request.method !== 'GET' || parsedUrl.origin !== self.location.origin) {
+    return;
+  }
 
-  if (isHtml) {
+  // 2. HTML ve JS istekleri: DAİMA NETWORK-FIRST (kod/DOM uyumsuzluğunu önler)
+  const accept = e.request.headers.get('accept') || '';
+  const isHtml = e.request.mode === 'navigate' ||
+                 parsedUrl.pathname === '/' ||
+                 parsedUrl.pathname.endsWith('.html') ||
+                 accept.includes('text/html');
+  const isJs = parsedUrl.pathname.endsWith('.js');
+
+  if (isHtml || isJs) {
     e.respondWith(
       fetch(e.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
             const copy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(e.request, copy));
           }
           return networkResponse;
         })
-        .catch(() => {
-          return caches.match(e.request);
+        .catch(async () => {
+          const cached = await caches.match(e.request, { ignoreSearch: true });
+          if (cached) return cached;
+          if (isHtml) {
+            const indexFallback = await caches.match('./index.html');
+            if (indexFallback) return indexFallback;
+          }
+          return new Response('Çevrimdışı: İstenen kaynak önbellekte bulunamadı.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
         })
     );
     return;
   }
 
-  // 3. Statik dosyalar (logo, ikonlar vb.): Cache-first fallback to network
+  // 3. Diğer aynı-origin statik dosyalar (logo, ikonlar, manifest vb.): Cache-first + arka plan güncelleme
   e.respondWith(
-    caches.match(e.request).then((cachedResponse) => {
+    caches.match(e.request, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) {
-        // Arka planda güncelle
         fetch(e.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
             caches.open(CACHE_NAME).then((cache) => cache.put(e.request, networkResponse));
           }
         }).catch(() => {});
         return cachedResponse;
       }
-      return fetch(e.request);
+      return fetch(e.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(e.request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => new Response('Çevrimdışı', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        }));
     })
   );
 });
@@ -103,9 +148,8 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       if (clients.openWindow) {
-        return clients.openWindow('./');
+        return clients.openWindow('./index.html');
       }
     })
   );
 });
-

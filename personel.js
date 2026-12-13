@@ -1,3 +1,44 @@
+        function safeJsonParse(raw, fallback) {
+            if (raw === null || raw === undefined || raw === '') return fallback;
+            try {
+                const parsed = JSON.parse(raw);
+                return parsed !== null && parsed !== undefined ? parsed : fallback;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function normTr(str) {
+            return String(str || '').trim().toLocaleLowerCase('tr-TR');
+        }
+
+        function formatLocalDateISO(date) {
+            const d = (date instanceof Date && !isNaN(date.getTime())) ? date : new Date();
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function parseLocalDate(dateStr) {
+            if (!dateStr) return null;
+            const s = String(dateStr).trim();
+            const match = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (match) {
+                return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+            }
+            const d = new Date(s);
+            if (isNaN(d.getTime())) return null;
+            d.setHours(0, 0, 0, 0);
+            return d;
+        }
+
+        function isTaskOverdue(task, nowMidnight) {
+            if (!task || task.status === 'Tamamlandı') return false;
+            const d = parseLocalDate(task.dueDate);
+            return d !== null && d < nowMidnight;
+        }
+
         const DEFAULT_INIT_TEAM = [
             { id: 1, name: "Ahmet Can", role: "Şube Sorumlusu", title: "Şube Sorumlusu", department: "Şube Operasyon", phone: "05551234567", email: "ahmetcan@cancerez.com.tr", pin: "1978", status: "aktif" }
         ];
@@ -35,7 +76,7 @@
             const owner = (t.owner || t.assignee || 'Ahmet Can').trim();
             const action = t.action || t.desc || t.title || 'Aksiyon belirtilmedi';
             const department = t.department || t.category || 'Şube Operasyon';
-            const dueDate = t.dueDate || t.deadline || new Date().toISOString().split('T')[0];
+            const dueDate = t.dueDate || t.deadline || formatLocalDateISO(new Date());
             let status = t.status || 'Devam Ediyor';
             if (status === 'beklemede') status = 'Devam Ediyor';
             const branch = (t.branch || 'Merkez / Genel').trim();
@@ -81,17 +122,20 @@
         }
 
         function getNextRecurrenceDate(currentDueDateStr, recurrenceType) {
-            const baseDate = new Date(currentDueDateStr || Date.now());
-            const validBase = isNaN(baseDate.getTime()) ? new Date() : baseDate;
-            const nextDate = new Date(validBase);
+            const parsed = parseLocalDate(currentDueDateStr);
+            const baseDate = parsed || new Date();
+            const nextDate = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
             if (recurrenceType === 'daily') {
                 nextDate.setDate(nextDate.getDate() + 1);
             } else if (recurrenceType === 'weekly') {
                 nextDate.setDate(nextDate.getDate() + 7);
             } else if (recurrenceType === 'monthly') {
-                nextDate.setMonth(nextDate.getMonth() + 1);
+                const targetMonth = nextDate.getMonth() + 1;
+                const lastDayOfTargetMonth = new Date(nextDate.getFullYear(), targetMonth + 1, 0).getDate();
+                const clampedDay = Math.min(nextDate.getDate(), lastDayOfTargetMonth);
+                nextDate.setFullYear(nextDate.getFullYear(), targetMonth, clampedDay);
             }
-            return nextDate.toISOString().split('T')[0];
+            return formatLocalDateISO(nextDate);
         }
 
         function handleTaskRecurrenceOnComplete(task, actorRoleName) {
@@ -121,11 +165,8 @@
         }
 
         function getDeletedTaskIds() {
-            try {
-                return JSON.parse(localStorage.getItem('task_deleted_ids') || '[]');
-            } catch(e) {
-                return [];
-            }
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_ids'), []);
+            return Array.isArray(parsed) ? parsed : [];
         }
         function addDeletedTaskId(id) {
             const deleted = getDeletedTaskIds();
@@ -151,13 +192,10 @@
         let tasks = [];
 
         if (rawStoredTasks !== null) {
-            try {
-                tasks = JSON.parse(rawStoredTasks) || [];
-            } catch(e) {
-                tasks = [];
-            }
+            const parsedTasks = safeJsonParse(rawStoredTasks, []);
+            tasks = Array.isArray(parsedTasks) ? parsedTasks : [];
             const deletedIds = getDeletedTaskIds();
-            tasks = tasks.filter(t => !deletedIds.includes(String(t.id)));
+            tasks = tasks.filter(t => t && !deletedIds.includes(String(t.id)));
             tasks = normalizeTasks(tasks);
         } else if (!isStorageInitialized) {
             tasks = DEFAULT_INIT_TASKS;
@@ -171,11 +209,8 @@
         const rawStoredTeam = localStorage.getItem('task_team_members');
         let team = [];
         if (rawStoredTeam !== null) {
-            try {
-                team = JSON.parse(rawStoredTeam) || [];
-            } catch(e) {
-                team = [];
-            }
+            const parsedTeam = safeJsonParse(rawStoredTeam, []);
+            team = Array.isArray(parsedTeam) ? parsedTeam : [];
         } else if (!isStorageInitialized) {
             team = DEFAULT_INIT_TEAM;
             localStorage.setItem('task_team_members', JSON.stringify(team));
@@ -185,15 +220,15 @@
             localStorage.setItem('task_team_members', '[]');
         }
 
-        if (!tasks || !Array.isArray(tasks) || tasks.length === 0) {
-            tasks = DEFAULT_INIT_TASKS;
-            localStorage.setItem('task_items', JSON.stringify(tasks));
+        if (!Array.isArray(tasks)) {
+            tasks = [];
+            localStorage.setItem('task_items', '[]');
         }
         window.tasks = tasks;
 
-        if (!team || !Array.isArray(team) || team.length === 0) {
-            team = DEFAULT_INIT_TEAM;
-            localStorage.setItem('task_team_members', JSON.stringify(team));
+        if (!Array.isArray(team)) {
+            team = [];
+            localStorage.setItem('task_team_members', '[]');
         }
         window.team = team;
 
@@ -221,30 +256,14 @@
             "Şube Operasyon"
         ];
 
-        let branches = [];
-        try {
-            const rawStoredBranches = localStorage.getItem('task_branches');
-            if (rawStoredBranches) {
-                branches = JSON.parse(rawStoredBranches);
-            }
-        } catch(e) {
-            branches = [];
-        }
+        let branches = safeJsonParse(localStorage.getItem('task_branches'), []);
         if (!Array.isArray(branches) || branches.length === 0) {
             branches = [...DEFAULT_BRANCHES];
             localStorage.setItem('task_branches', JSON.stringify(branches));
         }
         window.branches = branches;
 
-        let departments = [];
-        try {
-            const rawStoredDepartments = localStorage.getItem('task_departments');
-            if (rawStoredDepartments) {
-                departments = JSON.parse(rawStoredDepartments);
-            }
-        } catch(e) {
-            departments = [];
-        }
+        let departments = safeJsonParse(localStorage.getItem('task_departments'), []);
         if (!Array.isArray(departments) || departments.length === 0) {
             departments = [...DEFAULT_DEPARTMENTS];
             localStorage.setItem('task_departments', JSON.stringify(departments));
@@ -266,9 +285,10 @@
 
         let currentSelectedUser = localStorage.getItem('task_personel_selected_user') || '';
 
-        const CLOUD_DB_URL = localStorage.getItem('cancerez_cloud_db_url') || "https://extendsclass.com/api/json-storage/bin/aecadfa";
+        const CLOUD_DB_URL = "";
         let lastLocalActionTime = parseInt(localStorage.getItem('cancerez_last_local_action') || '0', 10);
         let pushInProgress = false;
+        let syncInProgress = false;
         let lastKnownTeam = (team && team.length > 0) ? team : [];
 
         // ================= 7/24 SUPABASE BULUT MOTORU =================
@@ -291,7 +311,6 @@
                     });
                     console.log("CAN ÇEREZ (Personel) - Supabase 7/24 Bulut Motoru Başlatıldı!");
                     setupSupabaseRealtime();
-                    updatePersonelServerBadge(true);
                     return true;
                 } catch(e) {
                     console.warn("Supabase başlatma hatası:", e);
@@ -314,12 +333,12 @@
                     .on('postgres_changes', { event: '*', schema: 'public', table: 'cancerez_tasks' }, (payload) => {
                         if (payload && payload.eventType === 'INSERT') {
                             const newTask = payload.new;
-                            if (newTask && (!currentSelectedUser || (newTask.owner || newTask.assignee || '').toLowerCase().trim() === currentSelectedUser.toLowerCase().trim())) {
+                            if (newTask && (!currentSelectedUser || normTr(newTask.owner || newTask.assignee) === normTr(currentSelectedUser))) {
                                 triggerStaffSystemNotification("📌 Yeni Görev Atandı!", `"${newTask.title || 'Görev'}" görevi üzerinize tanımlandı.`);
                             }
                         } else if (payload && payload.eventType === 'UPDATE') {
                             const updated = payload.new;
-                            if (updated && currentSelectedUser && (updated.owner || updated.assignee || '').toLowerCase().trim() === currentSelectedUser.toLowerCase().trim()) {
+                            if (updated && currentSelectedUser && normTr(updated.owner || updated.assignee) === normTr(currentSelectedUser)) {
                                 triggerStaffSystemNotification("🔔 Görev Güncellendi", `"${updated.title || 'Görev'}" durumu: ${updated.status}`);
                             }
                         }
@@ -342,10 +361,20 @@
             return ('Notification' in window);
         }
 
+        let sharedStaffAudioCtx = null;
+
         function playStaffInAppBeep() {
             if (localStorage.getItem('cancerez_staff_audio_muted') === 'true') return;
             try {
-                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!sharedStaffAudioCtx || sharedStaffAudioCtx.state === 'closed') {
+                    sharedStaffAudioCtx = new AudioCtx();
+                }
+                if (sharedStaffAudioCtx.state === 'suspended') {
+                    sharedStaffAudioCtx.resume().catch(() => {});
+                }
+                const ctx = sharedStaffAudioCtx;
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.connect(gain);
@@ -355,6 +384,9 @@
                 osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
                 gain.gain.setValueAtTime(0.2, ctx.currentTime);
                 gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
+                osc.onended = () => {
+                    try { osc.disconnect(); gain.disconnect(); } catch(e) {}
+                };
                 osc.start();
                 osc.stop(ctx.currentTime + 0.25);
             } catch(e) {}
@@ -673,21 +705,13 @@
                     const pObj = settingsRes.data.find(s => s.key === 'admin_password');
                     if (pObj) adminPassword = pObj.value || '1978';
                     const bObj = settingsRes.data.find(s => s.key === 'branches');
-                    if (bObj && bObj.value) {
-                        try { branchesData = JSON.parse(bObj.value); } catch(e){}
-                    }
+                    if (bObj && bObj.value) branchesData = safeJsonParse(bObj.value, null);
                     const dObj = settingsRes.data.find(s => s.key === 'departments');
-                    if (dObj && dObj.value) {
-                        try { departmentsData = JSON.parse(dObj.value); } catch(e){}
-                    }
+                    if (dObj && dObj.value) departmentsData = safeJsonParse(dObj.value, null);
                     const delTaskObj = settingsRes.data.find(s => s.key === 'deleted_ids');
-                    if (delTaskObj && delTaskObj.value) {
-                        try { deletedIdsData = JSON.parse(delTaskObj.value); } catch(e){}
-                    }
+                    if (delTaskObj && delTaskObj.value) deletedIdsData = safeJsonParse(delTaskObj.value, null);
                     const delMemObj = settingsRes.data.find(s => s.key === 'deleted_member_names');
-                    if (delMemObj && delMemObj.value) {
-                        try { deletedMemberNamesData = JSON.parse(delMemObj.value); } catch(e){}
-                    }
+                    if (delMemObj && delMemObj.value) deletedMemberNamesData = safeJsonParse(delMemObj.value, null);
                 }
 
                 return {
@@ -722,14 +746,27 @@
                         branch: t.branch || 'Merkez / Genel',
                         recurrence: t.recurrence || 'none',
                         comments: Array.isArray(t.comments) ? t.comments : [],
+                        completedAt: t.completedAt || null,
                         updated_at: new Date().toISOString()
                     }));
-                    await supabaseClient.from('cancerez_tasks').upsert(rows, { onConflict: 'id' });
+                    let taskUpsertRes = await supabaseClient.from('cancerez_tasks').upsert(rows, { onConflict: 'id' });
+                    if (taskUpsertRes.error && /completedAt/i.test(taskUpsertRes.error.message || '')) {
+                        const rowsWithoutCompletedAt = rows.map(({ completedAt, ...rest }) => rest);
+                        taskUpsertRes = await supabaseClient.from('cancerez_tasks').upsert(rowsWithoutCompletedAt, { onConflict: 'id' });
+                    }
+                    if (taskUpsertRes.error) {
+                        console.warn("Supabase tasks upsert hatası:", taskUpsertRes.error);
+                        return false;
+                    }
                 }
 
                 const deletedIds = getDeletedTaskIds();
                 if (deletedIds.length > 0) {
-                    await supabaseClient.from('cancerez_tasks').delete().in('id', deletedIds.map(Number));
+                    const delRes = await supabaseClient.from('cancerez_tasks').delete().in('id', deletedIds.map(Number));
+                    if (delRes.error) {
+                        console.warn("Supabase tasks delete hatası:", delRes.error);
+                        return false;
+                    }
                 }
 
                 if (Array.isArray(rawData.team) && rawData.team.length > 0) {
@@ -740,10 +777,23 @@
                         department: m.department || 'Şube Operasyon',
                         phone: m.phone || '',
                         email: m.email || '',
-                        pin: m.pin || '1978',
+                        pin: (m.pin != null && String(m.pin).trim()) ? String(m.pin).trim() : '1978',
                         status: m.status || 'aktif'
                     }));
-                    await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    const teamUpsertRes = await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    if (teamUpsertRes.error) {
+                        console.warn("Supabase team upsert hatası:", teamUpsertRes.error);
+                        return false;
+                    }
+                }
+
+                const delMemNames = Array.isArray(rawData.deletedMemberNames) ? rawData.deletedMemberNames : getDeletedMemberNames();
+                const settingsRes = await supabaseClient.from('cancerez_settings').upsert([
+                    { key: 'deleted_member_names', value: JSON.stringify(delMemNames), updated_at: new Date().toISOString() }
+                ], { onConflict: 'key' });
+                if (settingsRes.error) {
+                    console.warn("Supabase settings upsert hatası:", settingsRes.error);
+                    return false;
                 }
 
                 return true;
@@ -774,15 +824,13 @@
         }
 
         function getDeletedMemberNames() {
-            try {
-                return JSON.parse(localStorage.getItem('task_deleted_member_names') || '[]');
-            } catch(e) {
-                return [];
-            }
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_member_names'), []);
+            return Array.isArray(parsed) ? parsed.map(n => normTr(n)).filter(Boolean) : [];
         }
 
         // AKILLI BİRLEŞTİRME (Smart Merge):
-        // Sunucudan gelen liste, yerelde kayıt edilmiş personelleri ASLA silemez!
+        // Sunucudan gelen güncellemeler (PIN sıfırlama, birim/unvan değişikliği) yerel eski veriyi günceller;
+        // henüz sunucuya ulaşmamış yeni yerel kayıtlar korunur.
         function mergeTeamMembers(localList, serverList) {
             if (!Array.isArray(localList)) localList = [];
             if (!Array.isArray(serverList)) serverList = [];
@@ -792,29 +840,29 @@
             // 1. Önce sunucudaki personelleri ekle (silinmemiş olanlar)
             serverList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = normTr(m.name);
                     if (!deletedNames.includes(key)) {
                         map.set(key, { ...m });
                     }
                 }
             });
 
-            // 2. Ardından yerel personelleri ekle / birleştir (yerel personeller daima korunur)
+            // 2. Ardından yerel personelleri birleştir (sunucu alanları önceliklidir; sadece yerelde olanlar eklenir)
             localList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = normTr(m.name);
                     if (!deletedNames.includes(key)) {
                         if (map.has(key)) {
                             const existing = map.get(key);
                             map.set(key, {
-                                ...existing,
                                 ...m,
-                                pin: m.pin || existing.pin || '1978',
-                                phone: m.phone || existing.phone || '',
-                                email: m.email || existing.email || '',
-                                title: m.title || existing.title || m.role || existing.role || 'Personel',
-                                role: m.role || existing.role || m.title || existing.title || 'Personel',
-                                status: m.status || existing.status || 'aktif'
+                                ...existing,
+                                pin: (existing.pin != null && String(existing.pin).trim()) ? String(existing.pin).trim() : ((m.pin != null && String(m.pin).trim()) ? String(m.pin).trim() : '1978'),
+                                phone: existing.phone || m.phone || '',
+                                email: existing.email || m.email || '',
+                                title: existing.title || existing.role || m.title || m.role || 'Personel',
+                                role: existing.role || existing.title || m.role || m.title || 'Personel',
+                                status: existing.status || m.status || 'aktif'
                             });
                         } else {
                             map.set(key, { ...m });
@@ -826,11 +874,31 @@
             return Array.from(map.values());
         }
 
+        function forceLogoutIfUserRemoved() {
+            if (!currentSelectedUser) return false;
+            const normUser = normTr(currentSelectedUser);
+            const deletedNames = getDeletedMemberNames();
+            const isDeleted = deletedNames.includes(normUser);
+            const isMissing = Array.isArray(team) && team.length > 0 && !team.some(m => m && m.name && normTr(m.name) === normUser);
+            if (isDeleted || isMissing) {
+                sessionStorage.removeItem('cancerez_staff_auth_user');
+                localStorage.removeItem('cancerez_remember_staff_user');
+                localStorage.removeItem('task_personel_selected_user');
+                currentSelectedUser = '';
+                window.currentSelectedUser = '';
+                showUserSelectionScreen();
+                return true;
+            }
+            return false;
+        }
+
         async function syncWithServer(isManual = false) {
             // Son 6 saniye içinde personel bir durum değiştirdiyse veya gönderme sürüyorsa ezilmeyi engelle (manuel yenilemede pas geç)
-            if (!isManual && (pushInProgress || isRecentLocalAction(6000))) {
+            if (!isManual && (pushInProgress || syncInProgress || isRecentLocalAction(6000))) {
                 return;
             }
+            if (syncInProgress) return;
+            syncInProgress = true;
 
             try {
                 let data = null;
@@ -849,7 +917,7 @@
                     } catch(e) {}
                 }
 
-                if (!data) {
+                if (!data && CLOUD_DB_URL) {
                     try {
                         const cacheBuster = (CLOUD_DB_URL.includes('?') ? '&' : '?') + '_ts=' + Date.now();
                         const cloudRes = await fetch(CLOUD_DB_URL + cacheBuster, { 
@@ -888,7 +956,7 @@
 
                     if (Array.isArray(data.deletedMemberNames) && data.deletedMemberNames.length > 0) {
                         const localDelNames = getDeletedMemberNames();
-                        const mergedDelNames = Array.from(new Set([...localDelNames, ...data.deletedMemberNames.map(n => String(n).toLowerCase().trim())]));
+                        const mergedDelNames = Array.from(new Set([...localDelNames, ...data.deletedMemberNames.map(n => normTr(n)).filter(Boolean)]));
                         if (mergedDelNames.length !== localDelNames.length) {
                             localStorage.setItem('task_deleted_member_names', JSON.stringify(mergedDelNames));
                         }
@@ -896,7 +964,7 @@
 
                     if (Array.isArray(data.tasks)) {
                         const deletedIds = getDeletedTaskIds();
-                        const validServerTasks = data.tasks.filter(t => !deletedIds.includes(String(t.id)));
+                        const validServerTasks = data.tasks.filter(t => t && !deletedIds.includes(String(t.id)));
                         const normalizedServerTasks = normalizeTasks(validServerTasks);
                         const serverTasksStr = JSON.stringify(normalizedServerTasks);
                         if (serverTasksStr !== JSON.stringify(tasks)) {
@@ -908,11 +976,11 @@
                     }
 
                     if (Array.isArray(data.team)) {
-                        // Akıllı Birleştirme: Server'dan gelen liste yereldeki personelleri ASLA silemez!
                         const mergedTeam = mergeTeamMembers(team, data.team);
                         const mergedStr = JSON.stringify(mergedTeam);
                         if (mergedStr !== JSON.stringify(team)) {
                             team = mergedTeam;
+                            window.team = team;
                             localStorage.setItem('task_team_members', mergedStr);
                             changed = true;
                         }
@@ -951,7 +1019,9 @@
                         }
                     }
 
-                    if (changed) {
+                    const wasLoggedOut = forceLogoutIfUserRemoved();
+
+                    if (changed && !wasLoggedOut) {
                         if (currentSelectedUser) {
                             renderPersonalDashboard(currentSelectedUser);
                         } else {
@@ -971,59 +1041,74 @@
             } catch (err) {
                 updatePersonelServerBadge(false);
                 if (isManual) alert("Eşitleme sırasında hata oluştu. Yerel verileriniz korunmaktadır.");
+            } finally {
+                syncInProgress = false;
             }
         }
 
         async function pushDataToServer() {
             pushInProgress = true;
-            lastLocalActionTime = Date.now();
-
-            const safeTeam = (team && team.length > 0) ? team : (lastKnownTeam && lastKnownTeam.length > 0 ? lastKnownTeam : (JSON.parse(localStorage.getItem('task_team_members')) || []));
-
-            const rawData = {
-                tasks: tasks,
-                team: safeTeam,
-                branches: window.branches || DEFAULT_BRANCHES,
-                departments: window.departments || DEFAULT_DEPARTMENTS,
-                notes: localStorage.getItem('task_management_notes') || '',
-                adminPassword: localStorage.getItem('cancerez_admin_password') || '1978',
-                deletedIds: getDeletedTaskIds(),
-                deletedMemberNames: getDeletedMemberNames()
-            };
-
-            if (supabaseClient) {
-                try {
-                    await pushToSupabase(rawData);
-                    updatePersonelServerBadge(true);
-                } catch(e) {
-                    console.warn("Supabase push hatası:", e);
-                }
-            }
-
-            const cloudPayload = JSON.stringify(rawData);
+            setLocalActionTimestamp();
 
             try {
-                const res = await fetch(CLOUD_DB_URL, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-                    body: cloudPayload
-                });
-                if (res.ok) updatePersonelServerBadge(true);
-            } catch (err) {
-                console.warn("Buluta gönderilemedi:", err);
+                const storedTeamFallback = safeJsonParse(localStorage.getItem('task_team_members'), []);
+                const safeTeam = (team && team.length > 0)
+                    ? team
+                    : (lastKnownTeam && lastKnownTeam.length > 0
+                        ? lastKnownTeam
+                        : (Array.isArray(storedTeamFallback) ? storedTeamFallback : []));
+
+                const rawData = {
+                    tasks: tasks,
+                    team: safeTeam,
+                    branches: window.branches || DEFAULT_BRANCHES,
+                    departments: window.departments || DEFAULT_DEPARTMENTS,
+                    notes: localStorage.getItem('task_management_notes') || '',
+                    deletedIds: getDeletedTaskIds(),
+                    deletedMemberNames: getDeletedMemberNames()
+                };
+
+                let pushedAny = false;
+
+                if (supabaseClient) {
+                    try {
+                        const ok = await pushToSupabase(rawData);
+                        if (ok) pushedAny = true;
+                    } catch(e) {
+                        console.warn("Supabase push hatası:", e);
+                    }
+                }
+
+                if (CLOUD_DB_URL) {
+                    try {
+                        const res = await fetch(CLOUD_DB_URL, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                            body: JSON.stringify(rawData)
+                        });
+                        if (res.ok) pushedAny = true;
+                    } catch (err) {
+                        console.warn("Buluta gönderilemedi:", err);
+                    }
+                }
+
+                if (isLocalEnvironment()) {
+                    try {
+                        const localRes = await fetch('/api/data', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(rawData)
+                        });
+                        if (localRes.ok) pushedAny = true;
+                    } catch(e) {}
+                }
+
+                if (pushedAny) {
+                    updatePersonelServerBadge(true);
+                }
             } finally {
                 pushInProgress = false;
-                lastLocalActionTime = Date.now();
-            }
-
-            if (isLocalEnvironment()) {
-                try {
-                    await fetch('/api/data', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(rawData)
-                    });
-                } catch(e) {}
+                setLocalActionTimestamp();
             }
         }
 
@@ -1042,8 +1127,13 @@
         function openManagerAccessModal() {
             const m = document.getElementById('managerAccessModal');
             const inp = document.getElementById('managerAccessPassInput');
+            const eye = document.getElementById('managerAccessPassEye');
             const err = document.getElementById('managerAccessError');
-            if (inp) inp.value = '';
+            if (inp) {
+                inp.value = '';
+                inp.type = 'password';
+            }
+            if (eye) eye.className = 'fa-solid fa-eye';
             if (err) err.classList.add('hidden');
             if (m) {
                 m.style.setProperty('display', 'flex', 'important');
@@ -1081,9 +1171,9 @@
             e.preventDefault();
             const inp = document.getElementById('managerAccessPassInput');
             const entered = (inp ? inp.value : '').trim();
-            const actualPass = localStorage.getItem('cancerez_admin_password') || '1978';
+            const actualPass = (localStorage.getItem('cancerez_admin_password') || '1978').trim();
 
-            if (entered && (entered === actualPass || entered === '1978' || entered === 'cankardesler')) {
+            if (entered && entered === actualPass) {
                 sessionStorage.setItem('cancerez_admin_auth', 'true');
                 sessionStorage.setItem('cancerez_manager_viewing_staff', 'true');
                 localStorage.setItem('cancerez_active_role', 'admin');
@@ -1106,11 +1196,19 @@
                     const match = window.location.hash.match(/cloud_setup=([^&]+)/);
                     if (match && match[1]) {
                         const jsonStr = decodeURIComponent(escape(atob(match[1])));
-                        const parsed = JSON.parse(jsonStr);
-                        if (parsed.url && parsed.key) {
-                            localStorage.setItem('cancerez_supabase_url', parsed.url);
-                            localStorage.setItem('cancerez_supabase_key', parsed.key);
-                            console.log("Supabase bulut yapılandırması link üzerinden otomatik yüklendi!");
+                        const parsed = safeJsonParse(jsonStr, null);
+                        if (parsed && typeof parsed.url === 'string' && typeof parsed.key === 'string' && parsed.key.trim()) {
+                            const parsedUrl = new URL(parsed.url.trim());
+                            const isValidSupabaseHost = parsedUrl.protocol === 'https:' && /^[a-z0-9-]+\.supabase\.co$/i.test(parsedUrl.hostname);
+                            if (isValidSupabaseHost) {
+                                if (confirm(`Bulut veritabanı bağlantısı "${parsedUrl.hostname}" adresine ayarlanacaktır.\n\nBu kurulum linkine güveniyor ve onaylıyor musunuz?`)) {
+                                    localStorage.setItem('cancerez_supabase_url', parsedUrl.origin);
+                                    localStorage.setItem('cancerez_supabase_key', parsed.key.trim());
+                                    console.log("Supabase bulut yapılandırması onaylanarak yüklendi!");
+                                }
+                            } else {
+                                console.warn("Geçersiz cloud_setup Supabase adresi engellendi:", parsedUrl.href);
+                            }
                         }
                     }
                 } catch(e) {
@@ -1120,6 +1218,35 @@
                     history.replaceState(null, document.title, window.location.pathname + window.location.search);
                 } catch(e) {}
             }
+
+            // Delegated click handlers (XSS-safe, tek seferlik)
+            const selCardsEl = document.getElementById('selectionCardsList');
+            if (selCardsEl) {
+                selCardsEl.addEventListener('click', (e) => {
+                    const card = e.target.closest('[data-select-person]');
+                    if (card) {
+                        selectPerson(card.getAttribute('data-select-person'));
+                    }
+                });
+            }
+            const tasksContainerEl = document.getElementById('userTasksContainer');
+            if (tasksContainerEl) {
+                tasksContainerEl.addEventListener('click', (e) => {
+                    const btn = e.target.closest('[data-task-action]');
+                    if (!btn) return;
+                    const action = btn.getAttribute('data-task-action');
+                    const taskId = btn.getAttribute('data-task-id');
+                    if (!taskId) return;
+                    if (action === 'toggle-status') {
+                        setTaskStatus(taskId, btn.getAttribute('data-next-status') || 'Tamamlandı');
+                    } else if (action === 'open-comments') {
+                        openTaskCommentsModal(taskId);
+                    } else if (action === 'notify-wa') {
+                        notifyTaskWhatsApp(taskId);
+                    }
+                });
+            }
+
             refreshPersonelBranchSelect();
             initBranchFromUrl();
             updateStaffNotificationIconUI();
@@ -1128,13 +1255,14 @@
             const rememberedStaff = localStorage.getItem('cancerez_remember_staff_user');
             const authUser = sessionStorage.getItem('cancerez_staff_auth_user') || rememberedStaff;
             if (authUser) {
-                sessionStorage.setItem('cancerez_staff_auth_user', authUser);
                 currentSelectedUser = authUser;
-                renderPersonalDashboard(authUser);
+                if (!forceLogoutIfUserRemoved()) {
+                    sessionStorage.setItem('cancerez_staff_auth_user', authUser);
+                    renderPersonalDashboard(authUser);
+                }
             } else {
                 showUserSelectionScreen();
             }
-            updatePersonelServerBadge(true);
 
             // Otomatik Senkronizasyon:
             // Şirket içi yerel sunucuda (sunucu.py) kotasızdır, her 3 saniyede bir kontrol eder.
@@ -1155,8 +1283,8 @@
         window.addEventListener('storage', (e) => {
             if (e.key === 'task_items') {
                 const deletedIds = getDeletedTaskIds();
-                const raw = JSON.parse(e.newValue || '[]');
-                tasks = normalizeTasks(raw.filter(t => !deletedIds.includes(String(t.id))));
+                const raw = safeJsonParse(e.newValue, []);
+                tasks = normalizeTasks(Array.isArray(raw) ? raw.filter(t => t && !deletedIds.includes(String(t.id))) : []);
                 window.tasks = tasks;
                 if (currentSelectedUser) renderPersonalDashboard(currentSelectedUser);
                 if (activeCommentTaskId) {
@@ -1164,8 +1292,12 @@
                     if (curTask) renderTaskCommentsList(curTask);
                 }
             } else if (e.key === 'task_team_members') {
-                team = JSON.parse(e.newValue || '[]');
-                if (!currentSelectedUser) showUserSelectionScreen();
+                const parsedTeam = safeJsonParse(e.newValue, []);
+                team = Array.isArray(parsedTeam) ? parsedTeam : [];
+                window.team = team;
+                if (!forceLogoutIfUserRemoved() && !currentSelectedUser) {
+                    showUserSelectionScreen();
+                }
             }
         });
 
@@ -1188,14 +1320,13 @@
             document.getElementById('headerUserActions').classList.add('hidden');
 
             // Ekip listesini daima localStorage'dan en güncel haliyle çek
-            try {
-                const storedTeam = JSON.parse(localStorage.getItem('task_team_members') || '[]');
-                if (Array.isArray(storedTeam) && storedTeam.length > 0) {
-                    team = storedTeam;
-                }
-            } catch(e) {}
+            const storedTeam = safeJsonParse(localStorage.getItem('task_team_members'), null);
+            if (Array.isArray(storedTeam)) {
+                team = storedTeam;
+                window.team = team;
+            }
 
-            if (!team || !Array.isArray(team) || team.length === 0) team = DEFAULT_INIT_TEAM;
+            if (!Array.isArray(team)) team = [];
             if (!tasks) tasks = [];
 
             const list = document.getElementById('selectionCardsList');
@@ -1215,11 +1346,12 @@
                 return;
             }
 
-            let sortedTeam = [...team];
+            let sortedTeam = [...team].filter(m => m && m.name);
             if (currentBranchFilter) {
+                const normBranch = normTr(currentBranchFilter);
                 sortedTeam.sort((a, b) => {
-                    const aMatch = (a.department || '').toLowerCase().includes(currentBranchFilter.toLowerCase());
-                    const bMatch = (b.department || '').toLowerCase().includes(currentBranchFilter.toLowerCase());
+                    const aMatch = normTr(a.department).includes(normBranch);
+                    const bMatch = normTr(b.department).includes(normBranch);
                     if (aMatch && !bMatch) return -1;
                     if (!aMatch && bMatch) return 1;
                     return 0;
@@ -1227,20 +1359,21 @@
             }
 
             list.innerHTML = sortedTeam.map(member => {
-                const userTasks = tasks.filter(t => (t.owner || t.assignee || '').toLowerCase().trim() === member.name.toLowerCase().trim());
+                const normMemberName = normTr(member.name);
+                const userTasks = tasks.filter(t => normTr(t.owner || t.assignee) === normMemberName);
                 const total = userTasks.length;
-                const delayed = userTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+                const delayed = userTasks.filter(t => isTaskOverdue(t, now)).length;
                 const open = userTasks.filter(t => t.status !== 'Tamamlandı').length;
-                const isBranchMember = currentBranchFilter && (member.department || '').toLowerCase().includes(currentBranchFilter.toLowerCase());
+                const isBranchMember = currentBranchFilter && normTr(member.department).includes(normTr(currentBranchFilter));
                 const cardBorder = isBranchMember 
                     ? 'border-[#FFBF3F] bg-gradient-to-r from-[#FFFDF7] to-white ring-1 ring-[#FFBF3F]/40 hover:border-[#A6192E]' 
                     : 'border-[#E8DFC8] bg-white hover:border-[#A6192E] hover:bg-[#FAF7F2]';
 
                 return `
-                    <div onclick="selectPerson('${escapeHtml(member.name)}')" class="p-4 rounded-2xl border ${cardBorder} cursor-pointer transition-all flex items-center justify-between group shadow-2xs hover:shadow-md">
+                    <div data-select-person="${escapeHtml(member.name)}" class="p-4 rounded-2xl border ${cardBorder} cursor-pointer transition-all flex items-center justify-between group shadow-2xs hover:shadow-md">
                         <div class="flex items-center gap-3.5">
                             <div class="w-11 h-11 rounded-xl bg-[#31261D] text-[#FFBF3F] border border-[#FFBF3F]/30 flex items-center justify-center font-black text-sm shadow-2xs group-hover:scale-105 transition-transform shrink-0">
-                                ${getInitials(member.name)}
+                                ${escapeHtml(getInitials(member.name))}
                             </div>
                             <div>
                                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -1269,7 +1402,7 @@
             if (!name) return;
             // Eğer bu kullanıcı için zaten oturum açılmışsa doğrudan dashboard'a geç
             const currentAuth = sessionStorage.getItem('cancerez_staff_auth_user');
-            if (currentAuth && currentAuth.toLowerCase().trim() === name.toLowerCase().trim()) {
+            if (currentAuth && normTr(currentAuth) === normTr(name)) {
                 currentSelectedUser = name;
                 renderPersonalDashboard(name);
                 return;
@@ -1277,7 +1410,7 @@
 
             // Değilse PIN doğrulama modalını aç
             pendingPinPerson = name;
-            const member = team.find(m => m && m.name && m.name.toLowerCase().trim() === name.toLowerCase().trim());
+            const member = team.find(m => m && m.name && normTr(m.name) === normTr(name));
             document.getElementById('modalPinUserName').innerText = name;
             document.getElementById('modalPinUserDept').innerText = member ? `${member.title} • ${member.department || 'CAN ÇEREZ'}` : 'CAN ÇEREZ Personeli';
             document.getElementById('modalPinAvatar').innerText = getInitials(name);
@@ -1333,11 +1466,10 @@
             if (!pendingPinPerson) return;
             const personName = pendingPinPerson;
             const entered = document.getElementById('staffPinInput').value.trim();
-            const member = team.find(m => m && m.name && m.name.toLowerCase().trim() === personName.toLowerCase().trim());
-            const correctPin = (member && member.pin) ? member.pin : '1978';
+            const member = team.find(m => m && m.name && normTr(m.name) === normTr(personName));
+            const correctPin = (member && member.pin != null && String(member.pin).trim()) ? String(member.pin).trim() : '1978';
 
-            // Doğru PIN, varsayılan 1978 veya acil durum 'cankardesler'
-            if (entered === correctPin || entered === '1978' || entered === 'cankardesler') {
+            if (entered && entered === correctPin) {
                 const remEl = document.getElementById('pinRememberMe');
                 const rememberMe = remEl ? (remEl.value === 'true') : true;
 
@@ -1378,7 +1510,15 @@
             });
             if (currentBranchFilter) {
                 const branchEl = document.getElementById('selfRegBranch');
-                if (branchEl) branchEl.value = currentBranchFilter;
+                if (branchEl) {
+                    const normFilter = normTr(currentBranchFilter);
+                    const matchedOpt = Array.from(branchEl.options).find(opt =>
+                        normTr(opt.value) === normFilter || normTr(opt.value).includes(normFilter)
+                    );
+                    if (matchedOpt) {
+                        branchEl.value = matchedOpt.value;
+                    }
+                }
             }
             const m = document.getElementById('staffSelfRegisterModal');
             if (m) {
@@ -1431,7 +1571,7 @@
                 return;
             }
 
-            const existing = team.find(m => m.name.toLowerCase().trim() === name.toLowerCase().trim());
+            const existing = team.find(m => m && m.name && normTr(m.name) === normTr(name));
             if (existing) {
                 errBox.innerText = `"${name}" adına kayıtlı bir personel profili zaten var! Lütfen listeden adınızı seçip şifrenizle giriş yapınız.`;
                 errBox.classList.remove('hidden');
@@ -1453,7 +1593,7 @@
             };
 
             // Silinenler listesinde bu isim varsa kaldır
-            let deletedNames = getDeletedMemberNames().filter(n => n !== name.toLowerCase().trim());
+            let deletedNames = getDeletedMemberNames().filter(n => n !== normTr(name));
             localStorage.setItem('task_deleted_member_names', JSON.stringify(deletedNames));
 
             team.push(newMember);
@@ -1520,16 +1660,16 @@
 
             errDiv.classList.add('hidden');
 
-            const memberIndex = team.findIndex(m => m.name.toLowerCase().trim() === currentSelectedUser.toLowerCase().trim());
+            const memberIndex = team.findIndex(m => m && m.name && normTr(m.name) === normTr(currentSelectedUser));
             if (memberIndex === -1) {
                 errText.innerText = "Personel kaydı sistemde bulunamadı!";
                 errDiv.classList.remove('hidden');
                 return;
             }
 
-            const currentActualPin = (team[memberIndex].pin) ? String(team[memberIndex].pin).trim() : '1978';
+            const currentActualPin = (team[memberIndex].pin != null && String(team[memberIndex].pin).trim()) ? String(team[memberIndex].pin).trim() : '1978';
 
-            if (curPin !== currentActualPin && curPin !== '1978' && curPin !== 'cankardesler') {
+            if (curPin !== currentActualPin) {
                 errText.innerText = "Mevcut PIN kodunuz hatalı!";
                 errDiv.classList.remove('hidden');
                 document.getElementById('modalStaffCurPin').select();
@@ -1545,7 +1685,9 @@
 
             // PIN'i personelin kartına işle ve sunucuya/buluta hemen gönder
             team[memberIndex].pin = newPin;
+            window.team = team;
             localStorage.setItem('task_team_members', JSON.stringify(team));
+            setLocalActionTimestamp();
             await pushDataToServer();
 
             closeStaffChangePinModal();
@@ -1601,7 +1743,7 @@
             document.getElementById('personalDashboardScreen').classList.remove('hidden');
             document.getElementById('headerUserActions').classList.remove('hidden');
 
-            const member = team.find(m => m && m.name && m.name.toLowerCase().trim() === name.toLowerCase().trim()) || { name: name, title: "Personel" };
+            const member = team.find(m => m && m.name && normTr(m.name) === normTr(name)) || { name: name, title: "Personel" };
 
             document.getElementById('userAvatarBig').innerText = getInitials(member.name);
             document.getElementById('userNameText').innerText = member.name;
@@ -1611,11 +1753,12 @@
             now.setHours(0,0,0,0);
 
             const activeTasks = (window.tasks && Array.isArray(window.tasks) && window.tasks.length > 0) ? window.tasks : tasks;
-            const userTasks = activeTasks.filter(t => (t.owner || t.assignee || '').toLowerCase().trim() === name.toLowerCase().trim());
+            const normTargetName = normTr(name);
+            const userTasks = activeTasks.filter(t => normTr(t.owner || t.assignee) === normTargetName);
             const total = userTasks.length;
             const completed = userTasks.filter(t => t.status === 'Tamamlandı').length;
             const open = userTasks.filter(t => t.status !== 'Tamamlandı').length;
-            const delayed = userTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+            const delayed = userTasks.filter(t => isTaskOverdue(t, now)).length;
             const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
 
             document.getElementById('statUserTotal').innerText = total;
@@ -1634,9 +1777,8 @@
             // Kişisel Akıllı Uyarı Bandı (Sadeleştirilmiş)
             const todayTasks = userTasks.filter(t => {
                 if (t.status === 'Tamamlandı') return false;
-                const d = new Date(t.dueDate);
-                d.setHours(0,0,0,0);
-                return d.getTime() === now.getTime();
+                const d = parseLocalDate(t.dueDate);
+                return d !== null && d.getTime() === now.getTime();
             });
 
             const alertBanner = document.getElementById('personalAlertBanner');
@@ -1690,14 +1832,27 @@
                 return;
             }
 
+            if (currentBranchFilter && displayedTasks.length > 1) {
+                const normBranch = normTr(currentBranchFilter);
+                displayedTasks = [...displayedTasks].sort((a, b) => {
+                    const aMatch = normTr(a.branch).includes(normBranch);
+                    const bMatch = normTr(b.branch).includes(normBranch);
+                    if (aMatch && !bMatch) return -1;
+                    if (!aMatch && bMatch) return 1;
+                    return 0;
+                });
+            }
+
             container.innerHTML = displayedTasks.map(task => {
-                const isOverdue = task.status !== 'Tamamlandı' && new Date(task.dueDate) < now;
+                const isOverdue = isTaskOverdue(task, now);
                 const isCompleted = task.status === 'Tamamlandı';
+                const isBranchTask = currentBranchFilter && normTr(task.branch).includes(normTr(currentBranchFilter));
+                const safeTaskId = escapeHtml(task.id);
 
                 return `
-                    <div class="p-3 sm:p-3.5 rounded-xl border ${isOverdue ? 'border-rose-300 bg-rose-50/20' : isCompleted ? 'border-stone-200 bg-stone-50/40' : 'border-[#E8DFC8] bg-white hover:border-[#824701]/30'} transition-all flex items-start justify-between gap-3 shadow-2xs">
+                    <div class="p-3 sm:p-3.5 rounded-xl border ${isOverdue ? 'border-rose-300 bg-rose-50/20' : isCompleted ? 'border-stone-200 bg-stone-50/40' : isBranchTask ? 'border-[#FFBF3F] bg-[#FFFDF7] ring-1 ring-[#FFBF3F]/30' : 'border-[#E8DFC8] bg-white hover:border-[#824701]/30'} transition-all flex items-start justify-between gap-3 shadow-2xs">
                         <!-- Sol: Tek tıkla Tamamlama / Geri Alma Butonu (Modern Checkbox) -->
-                        <button onclick="${isCompleted ? `setTaskStatus(${task.id}, 'Açık')` : `setTaskStatus(${task.id}, 'Tamamlandı')`}" 
+                        <button type="button" data-task-action="toggle-status" data-task-id="${safeTaskId}" data-next-status="${isCompleted ? 'Açık' : 'Tamamlandı'}" 
                                 title="${isCompleted ? 'Görevi Tekrar Aç' : 'Görevi Tamamlandı Olarak İşaretle'}" 
                                 class="w-6 h-6 mt-0.5 rounded-lg flex items-center justify-center shrink-0 transition-transform active:scale-90 cursor-pointer ${isCompleted ? 'bg-[#1E340C] text-white shadow-2xs' : 'border-2 border-stone-300 hover:border-[#1E340C] text-transparent hover:text-stone-300'}">
                             <i class="fa-solid fa-check text-xs"></i>
@@ -1709,6 +1864,7 @@
                                 <h4 class="font-bold text-xs sm:text-sm text-[#31261D] ${isCompleted ? 'line-through text-stone-400 font-normal' : ''}">
                                     ${escapeHtml(task.title)}
                                 </h4>
+                                ${isBranchTask ? '<span class="text-[9px] bg-[#FFBF3F] text-[#31261D] font-black px-1.5 py-0.5 rounded uppercase tracking-wider">📍 Bu Şube</span>' : ''}
                                 ${isOverdue ? '<span class="text-[9px] font-black bg-rose-100 text-[#A6192E] border border-rose-200 px-1.5 py-0.5 rounded-md">GECİKTİ</span>' : ''}
                                 ${isCompleted ? '<span class="text-[9px] font-black bg-emerald-100 text-[#1E340C] border border-emerald-200 px-1.5 py-0.5 rounded-md">TAMAMLANDI</span>' : ''}
                                 ${task.recurrence && task.recurrence !== 'none' ? `<span class="text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.5 rounded-md"><i class="fa-solid fa-arrows-rotate text-[8px]"></i> Rutin</span>` : ''}
@@ -1718,7 +1874,7 @@
 
                             <div class="flex items-center gap-2 text-[10px] text-stone-500 pt-0.5 flex-wrap">
                                 <span class="inline-flex items-center gap-1 ${isOverdue ? 'text-[#A6192E] font-bold' : ''}">
-                                    <i class="fa-regular fa-calendar text-[10px]"></i> Termin: ${formatTurkishDate(task.dueDate)}
+                                    <i class="fa-regular fa-calendar text-[10px]"></i> Termin: ${escapeHtml(formatTurkishDate(task.dueDate))}
                                 </span>
                                 ${task.branch ? `<span>•</span><span><i class="fa-solid fa-location-dot text-[9px] text-[#A6192E]"></i> ${escapeHtml(task.branch)}</span>` : ''}
                                 ${task.department ? `<span>•</span><span>${escapeHtml(task.department)}</span>` : ''}
@@ -1727,11 +1883,11 @@
 
                         <!-- Sağ: Kompakt Aksiyon Butonları -->
                         <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
-                            <button onclick="openTaskCommentsModal(${task.id})" title="Görev Notları & Mesajlar" class="h-7 px-2 rounded-lg border border-[#E8DFC8] bg-white hover:bg-blue-50 hover:border-blue-200 text-stone-600 hover:text-blue-700 flex items-center gap-1 transition-colors cursor-pointer text-xs">
+                            <button type="button" data-task-action="open-comments" data-task-id="${safeTaskId}" title="Görev Notları & Mesajlar" class="h-7 px-2 rounded-lg border border-[#E8DFC8] bg-white hover:bg-blue-50 hover:border-blue-200 text-stone-600 hover:text-blue-700 flex items-center gap-1 transition-colors cursor-pointer text-xs">
                                 <i class="fa-regular fa-comment-dots text-xs"></i>
                                 <span class="text-[11px] font-semibold">${(task.comments && task.comments.length) || 0}</span>
                             </button>
-                            <button onclick="notifyTaskWhatsApp(${task.id})" title="Bu görevin durumunu WhatsApp ile yöneticiye ilet" class="w-7 h-7 rounded-lg border border-[#E8DFC8] bg-white hover:bg-[#F4F8F1] hover:border-[#1E340C]/30 text-stone-600 hover:text-[#1E340C] flex items-center justify-center transition-colors cursor-pointer">
+                            <button type="button" data-task-action="notify-wa" data-task-id="${safeTaskId}" title="Bu görevin durumunu WhatsApp ile yöneticiye ilet" class="w-7 h-7 rounded-lg border border-[#E8DFC8] bg-white hover:bg-[#F4F8F1] hover:border-[#1E340C]/30 text-stone-600 hover:text-[#1E340C] flex items-center justify-center transition-colors cursor-pointer">
                                 <i class="fa-brands fa-whatsapp text-xs"></i>
                             </button>
                         </div>
@@ -1744,11 +1900,9 @@
             const activeTasks = (window.tasks && Array.isArray(window.tasks) && window.tasks.length > 0) ? window.tasks : tasks;
             const task = activeTasks.find(t => String(t.id) === String(taskId));
             if (task) {
+                let wasRecurring = false;
                 if (status === 'Tamamlandı' && task.recurrence && task.recurrence !== 'none') {
-                    const isRec = handleTaskRecurrenceOnComplete(task, currentSelectedUser || 'Personel');
-                    if (isRec) {
-                        alert(`🎉 Tebrikler!\n\nRutin görev tamamlandı olarak kaydedildi. Bir sonraki döneme ait yeni termin tarihi (${formatTurkishDate(task.dueDate)}) olarak otomatik yenilendi ve görev listenizde aktif kalmaya devam ediyor.`);
-                    }
+                    wasRecurring = handleTaskRecurrenceOnComplete(task, currentSelectedUser || 'Personel');
                 } else {
                     task.status = status;
                     if (status === 'Tamamlandı') {
@@ -1759,7 +1913,9 @@
                 }
                 saveTasks();
                 renderPersonalDashboard(currentSelectedUser);
-                if (status === 'Tamamlandı') {
+                if (wasRecurring) {
+                    alert(`🎉 Tebrikler!\n\nRutin görev tamamlandı olarak kaydedildi. Bir sonraki döneme ait yeni termin tarihi (${formatTurkishDate(task.dueDate)}) olarak otomatik yenilendi ve görev listenizde aktif kalmaya devam ediyor.`);
+                } else if (status === 'Tamamlandı') {
                     alert("✅ Görev tamamlandı!\n\nGörev aktif personel ekranınızdan kaldırıldı ve yöneticinizin kontrol ekranına iletildi (yönetici ekranında 1 ay saklanacaktır).");
                 }
             }
@@ -1769,12 +1925,10 @@
         let activeCommentTaskId = null;
 
         function openTaskCommentsModal(taskId) {
-            let task = tasks.find(t => String(t.id) === String(taskId));
-            if (!task && tasks && tasks.length > 0) {
-                task = tasks[0];
-            }
+            const task = tasks.find(t => String(t.id) === String(taskId));
             if (!task) {
-                task = { id: taskId || 1729000000001, title: 'Görev', owner: currentSelectedUser || 'Personel', status: 'Açık', comments: [] };
+                alert("Görev bulunamadı veya silinmiş.");
+                return;
             }
 
             activeCommentTaskId = task.id;
@@ -1787,7 +1941,7 @@
                 subEl.innerHTML = `
                     <span>📍 ${escapeHtml(task.branch || 'Merkez / Genel')}</span> • 
                     <span>👤 ${escapeHtml(task.owner)}</span> • 
-                    <span class="font-bold">${task.status}</span>
+                    <span class="font-bold">${escapeHtml(task.status)}</span>
                 `;
             }
 
@@ -1837,7 +1991,7 @@
 
             listEl.innerHTML = comments.map(c => {
                 const isSystem = c.role === 'system';
-                const isAdmin = c.role === 'admin' || (c.author && c.author.toLowerCase().includes('yönetici'));
+                const isAdmin = c.role === 'admin' || (c.author && normTr(c.author).includes('yönetici'));
 
                 if (isSystem) {
                     return `
@@ -1934,13 +2088,13 @@
 
         function notifyManagerWhatsApp() {
             if (!currentSelectedUser) return;
-            const userTasks = tasks.filter(t => (t.owner || t.assignee || '').toLowerCase().trim() === currentSelectedUser.toLowerCase().trim());
+            const userTasks = tasks.filter(t => normTr(t.owner || t.assignee) === normTr(currentSelectedUser));
             const total = userTasks.length;
             const completed = userTasks.filter(t => t.status === 'Tamamlandı').length;
             const openTasks = userTasks.filter(t => t.status !== 'Tamamlandı');
             const now = new Date();
             now.setHours(0,0,0,0);
-            const delayed = userTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+            const delayed = userTasks.filter(t => isTaskOverdue(t, now)).length;
             const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
 
             let msg = `🥜 *CAN ÇEREZ (1978 | Adıyla Tadıyla Can'dan)*\n`;
@@ -1964,7 +2118,7 @@
                 msg += `🎉 Üzerimdeki tüm görevler başarıyla tamamlanmıştır.\n\n`;
             }
 
-            const portalUrl = window.location.href.split('?')[0].replace(/personel\.html|$/, 'yonetici.html');
+            const portalUrl = new URL('yonetici.html', window.location.href).href;
             msg += `Yönetici Paneli: ${portalUrl}\n\n`;
             msg += `İyi çalışmalar dilerim.`;
 
@@ -1995,7 +2149,7 @@
                 msg += `İşlem üzerinde çalışılmaktadır.\n\n`;
             }
 
-            const portalUrl = window.location.href.split('?')[0].replace(/personel\.html|$/, 'yonetici.html');
+            const portalUrl = new URL('yonetici.html', window.location.href).href;
             msg += `Yönetici Paneli: ${portalUrl}\n\n`;
             msg += `İyi çalışmalar dilerim.`;
 
@@ -2006,10 +2160,8 @@
         }
 
         function getManagerEmailAddress() {
-            try {
-                const adminAcc = JSON.parse(localStorage.getItem('cancerez_admin_account') || 'null');
-                if (adminAcc && adminAcc.email) return adminAcc.email.trim();
-            } catch(e) {}
+            const adminAcc = safeJsonParse(localStorage.getItem('cancerez_admin_account'), null);
+            if (adminAcc && adminAcc.email) return adminAcc.email.trim();
             const custom = localStorage.getItem('task_manager_email');
             if (custom) return custom.trim();
             return 'yonetim@cancerez.com.tr';
@@ -2017,13 +2169,13 @@
 
         function notifyManagerMail() {
             if (!currentSelectedUser) return;
-            const userTasks = tasks.filter(t => (t.owner || t.assignee || '').toLowerCase().trim() === currentSelectedUser.toLowerCase().trim());
+            const userTasks = tasks.filter(t => normTr(t.owner || t.assignee) === normTr(currentSelectedUser));
             const total = userTasks.length;
             const completed = userTasks.filter(t => t.status === 'Tamamlandı').length;
             const openTasks = userTasks.filter(t => t.status !== 'Tamamlandı');
             const now = new Date();
             now.setHours(0,0,0,0);
-            const delayed = userTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+            const delayed = userTasks.filter(t => isTaskOverdue(t, now)).length;
             const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
 
             const recipient = getManagerEmailAddress();
@@ -2049,7 +2201,7 @@
                 body += `🎉 Üzerimdeki tüm görevler başarıyla tamamlanmıştır.\n\n`;
             }
 
-            const portalUrl = window.location.href.split('?')[0].replace(/personel\.html|$/, 'yonetici.html');
+            const portalUrl = new URL('yonetici.html', window.location.href).href;
             body += `Yönetici Paneli: ${portalUrl}\n\n`;
             body += `İyi çalışmalar dilerim.\n${currentSelectedUser}`;
 
@@ -2062,21 +2214,22 @@
 
         function formatTurkishDate(dateStr) {
             if (!dateStr) return '-';
-            const parts = dateStr.split('-');
+            const parts = String(dateStr).split('-');
             if (parts.length === 3) return `${parts[2]}.${parts[1]}.${parts[0]}`;
-            return dateStr;
+            return String(dateStr);
         }
 
         function getInitials(name) {
             if (!name) return '?';
-            const parts = name.trim().split(' ');
-            if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-            return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+            const parts = String(name).trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return '?';
+            if (parts.length === 1) return parts[0].substring(0, 2).toLocaleUpperCase('tr-TR');
+            return (parts[0][0] + parts[parts.length - 1][0]).toLocaleUpperCase('tr-TR');
         }
 
         function escapeHtml(text) {
-            if (!text) return '';
-            return text
+            if (text === null || text === undefined) return '';
+            return String(text)
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
                 .replace(/>/g, "&gt;")

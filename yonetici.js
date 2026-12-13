@@ -70,15 +70,61 @@
             }
         ];
 
+        function safeJsonParse(raw, fallback) {
+            if (raw === null || raw === undefined || raw === '') return fallback;
+            try {
+                const parsed = JSON.parse(raw);
+                return (parsed === null || parsed === undefined) ? fallback : parsed;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function trLower(str) {
+            return String(str || '').trim().toLocaleLowerCase('tr-TR');
+        }
+
+        function trUpper(str) {
+            return String(str || '').trim().toLocaleUpperCase('tr-TR');
+        }
+
+        function formatLocalIsoDate(dateObj) {
+            const d = (dateObj instanceof Date && !isNaN(dateObj.getTime())) ? dateObj : new Date();
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function parseLocalDate(dateStr) {
+            if (!dateStr) return null;
+            const s = String(dateStr).trim();
+            const match = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (match) {
+                return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+            }
+            const d = new Date(s);
+            if (isNaN(d.getTime())) return null;
+            d.setHours(0, 0, 0, 0);
+            return d;
+        }
+
+        function syncWindowState() {
+            window.tasks = tasks;
+            window.team = team;
+            window.branches = branches;
+            window.departments = departments;
+        }
+
         function normalizeTask(t) {
             if (!t) return null;
-            const owner = (t.owner || t.assignee || 'Ahmet Can').trim();
+            const owner = String(t.owner || t.assignee || 'Ahmet Can').trim();
             const action = t.action || t.desc || t.title || 'Aksiyon belirtilmedi';
             const department = t.department || t.category || 'Şube Operasyon';
-            const dueDate = t.dueDate || t.deadline || new Date().toISOString().split('T')[0];
+            const dueDate = t.dueDate || t.deadline || formatLocalIsoDate(new Date());
             let status = t.status || 'Devam Ediyor';
             if (status === 'beklemede') status = 'Devam Ediyor';
-            const branch = (t.branch || 'Merkez / Genel').trim();
+            const branch = String(t.branch || 'Merkez / Genel').trim();
             const recurrence = t.recurrence || 'none';
             const comments = Array.isArray(t.comments) ? t.comments : [];
             return {
@@ -121,17 +167,21 @@
         }
 
         function getNextRecurrenceDate(currentDueDateStr, recurrenceType) {
-            const baseDate = new Date(currentDueDateStr || Date.now());
-            const validBase = isNaN(baseDate.getTime()) ? new Date() : baseDate;
-            const nextDate = new Date(validBase);
+            const validBase = parseLocalDate(currentDueDateStr) || parseLocalDate(formatLocalIsoDate(new Date()));
+            const nextDate = new Date(validBase.getFullYear(), validBase.getMonth(), validBase.getDate());
             if (recurrenceType === 'daily') {
                 nextDate.setDate(nextDate.getDate() + 1);
             } else if (recurrenceType === 'weekly') {
                 nextDate.setDate(nextDate.getDate() + 7);
             } else if (recurrenceType === 'monthly') {
-                nextDate.setMonth(nextDate.getMonth() + 1);
+                const targetMonth = nextDate.getMonth() + 1;
+                const targetYear = nextDate.getFullYear() + Math.floor(targetMonth / 12);
+                const normalizedMonth = targetMonth % 12;
+                const maxDay = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+                const clampedDay = Math.min(nextDate.getDate(), maxDay);
+                return formatLocalIsoDate(new Date(targetYear, normalizedMonth, clampedDay));
             }
-            return nextDate.toISOString().split('T')[0];
+            return formatLocalIsoDate(nextDate);
         }
 
         function handleTaskRecurrenceOnComplete(task, actorRoleName) {
@@ -161,11 +211,8 @@
         }
 
         function getDeletedTaskIds() {
-            try {
-                return JSON.parse(localStorage.getItem('task_deleted_ids') || '[]');
-            } catch(e) {
-                return [];
-            }
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_ids'), []);
+            return Array.isArray(parsed) ? parsed : [];
         }
         function addDeletedTaskId(id) {
             const deleted = getDeletedTaskIds();
@@ -173,6 +220,20 @@
             if (!deleted.includes(idStr)) {
                 deleted.push(idStr);
                 localStorage.setItem('task_deleted_ids', JSON.stringify(deleted));
+            }
+        }
+        function getDeletedMemberIds() {
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_member_ids'), []);
+            return Array.isArray(parsed) ? parsed : [];
+        }
+        function addDeletedMemberId(id) {
+            if (id === undefined || id === null || id === '') return;
+            const numId = Number(id);
+            if (!Number.isFinite(numId)) return;
+            const deleted = getDeletedMemberIds();
+            if (!deleted.includes(numId)) {
+                deleted.push(numId);
+                localStorage.setItem('task_deleted_member_ids', JSON.stringify(deleted));
             }
         }
 
@@ -183,7 +244,7 @@
         }
         function isRecentLocalAction(thresholdMs = 6000) {
             const saved = parseInt(localStorage.getItem('cancerez_last_local_action') || '0', 10);
-            return (Date.now() - saved) < thresholdMs;
+            return (Date.now() - Math.max(saved, lastLocalActionTime || 0)) < thresholdMs;
         }
 
         const isStorageInitialized = localStorage.getItem('cancerez_storage_initialized') === 'true';
@@ -191,13 +252,10 @@
         let tasks = [];
 
         if (rawStoredTasks !== null) {
-            try {
-                tasks = JSON.parse(rawStoredTasks) || [];
-            } catch(e) {
-                tasks = [];
-            }
+            tasks = safeJsonParse(rawStoredTasks, []);
+            if (!Array.isArray(tasks)) tasks = [];
             const deletedIds = getDeletedTaskIds();
-            tasks = tasks.filter(t => !deletedIds.includes(String(t.id)));
+            tasks = tasks.filter(t => t && !deletedIds.includes(String(t.id)));
             tasks = normalizeTasks(tasks);
         } else if (!isStorageInitialized) {
             tasks = DEFAULT_INIT_TASKS;
@@ -207,21 +265,13 @@
             tasks = [];
             localStorage.setItem('task_items', '[]');
         }
-
-        if (!tasks || !Array.isArray(tasks) || tasks.length === 0) {
-            tasks = DEFAULT_INIT_TASKS;
-            localStorage.setItem('task_items', JSON.stringify(tasks));
-        }
         window.tasks = tasks;
 
         const rawStoredTeam = localStorage.getItem('task_team_members');
         let team = [];
         if (rawStoredTeam !== null) {
-            try {
-                team = JSON.parse(rawStoredTeam) || [];
-            } catch(e) {
-                team = [];
-            }
+            team = safeJsonParse(rawStoredTeam, []);
+            if (!Array.isArray(team)) team = [];
         } else if (!isStorageInitialized) {
             team = DEFAULT_INIT_TEAM;
             localStorage.setItem('task_team_members', JSON.stringify(team));
@@ -229,11 +279,6 @@
         } else {
             team = [];
             localStorage.setItem('task_team_members', '[]');
-        }
-
-        if (!team || !Array.isArray(team) || team.length === 0) {
-            team = DEFAULT_INIT_TEAM;
-            localStorage.setItem('task_team_members', JSON.stringify(team));
         }
         window.team = team;
 
@@ -295,9 +340,11 @@
         let viewMode = "table";
         let currentEmailPersonName = "";
 
-        const CLOUD_DB_URL = localStorage.getItem('cancerez_cloud_db_url') || "https://extendsclass.com/api/json-storage/bin/aecadfa";
+        const CLOUD_DB_URL = "";
         let lastLocalActionTime = parseInt(localStorage.getItem('cancerez_last_local_action') || '0', 10);
-        let pushInProgress = false;
+        let pushInProgressCount = 0;
+        let syncInProgress = false;
+        let managementNotesDebounceTimer = null;
 
         // ================= 7/24 SUPABASE BULUT MOTORU =================
         let supabaseClient = null;
@@ -424,6 +471,7 @@
         async function pushToSupabase(rawData) {
             if (!supabaseClient) return false;
             try {
+                let hadError = false;
                 if (Array.isArray(rawData.tasks) && rawData.tasks.length > 0) {
                     const rows = rawData.tasks.map(t => ({
                         id: Number(t.id),
@@ -436,20 +484,33 @@
                         priority: t.priority || 'Normal',
                         branch: t.branch || 'Merkez / Genel',
                         recurrence: t.recurrence || 'none',
+                        completedAt: t.completedAt || null,
                         comments: Array.isArray(t.comments) ? t.comments : [],
                         updated_at: new Date().toISOString()
                     }));
-                    await supabaseClient.from('cancerez_tasks').upsert(rows, { onConflict: 'id' });
+                    const { error: upsertTasksErr } = await supabaseClient.from('cancerez_tasks').upsert(rows, { onConflict: 'id' });
+                    if (upsertTasksErr) {
+                        // Eğer veritabanında completedAt kolonu henüz yoksa kolonsuz tekrar dene
+                        if (String(upsertTasksErr.message || '').includes('completedAt')) {
+                            const fallbackRows = rows.map(({ completedAt, ...rest }) => rest);
+                            const { error: retryErr } = await supabaseClient.from('cancerez_tasks').upsert(fallbackRows, { onConflict: 'id' });
+                            if (retryErr) { console.warn("Supabase tasks upsert error:", retryErr); hadError = true; }
+                        } else {
+                            console.warn("Supabase tasks upsert error:", upsertTasksErr);
+                            hadError = true;
+                        }
+                    }
                 }
 
-                const deletedIds = getDeletedTaskIds();
+                const deletedIds = getDeletedTaskIds().map(Number).filter(Number.isFinite);
                 if (deletedIds.length > 0) {
-                    await supabaseClient.from('cancerez_tasks').delete().in('id', deletedIds.map(Number));
+                    const { error: delTasksErr } = await supabaseClient.from('cancerez_tasks').delete().in('id', deletedIds);
+                    if (delTasksErr) { console.warn("Supabase tasks delete error:", delTasksErr); hadError = true; }
                 }
 
                 if (Array.isArray(rawData.team) && rawData.team.length > 0) {
                     const teamRows = rawData.team.map((m, idx) => ({
-                        id: Number(m.id || (idx + 1)),
+                        id: Number(m.id || (Date.now() + idx)),
                         name: m.name,
                         title: m.title || 'Personel',
                         department: m.department || 'Şube Operasyon',
@@ -458,12 +519,14 @@
                         pin: m.pin || '1978',
                         status: m.status || 'aktif'
                     }));
-                    await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    const { error: upsertTeamErr } = await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    if (upsertTeamErr) { console.warn("Supabase team upsert error:", upsertTeamErr); hadError = true; }
                 }
 
-                const deletedNames = getDeletedMemberNames();
-                if (deletedNames.length > 0) {
-                    await supabaseClient.from('cancerez_team').delete().in('name', deletedNames);
+                const deletedMemberIds = getDeletedMemberIds().map(Number).filter(Number.isFinite);
+                if (deletedMemberIds.length > 0) {
+                    const { error: delTeamErr } = await supabaseClient.from('cancerez_team').delete().in('id', deletedMemberIds);
+                    if (delTeamErr) { console.warn("Supabase team delete error:", delTeamErr); hadError = true; }
                 }
 
                 const settingsRows = [
@@ -478,9 +541,10 @@
                 if (Array.isArray(rawData.departments) && rawData.departments.length > 0) {
                     settingsRows.push({ key: 'departments', value: JSON.stringify(rawData.departments), updated_at: new Date().toISOString() });
                 }
-                await supabaseClient.from('cancerez_settings').upsert(settingsRows, { onConflict: 'key' });
+                const { error: settingsErr } = await supabaseClient.from('cancerez_settings').upsert(settingsRows, { onConflict: 'key' });
+                if (settingsErr) { console.warn("Supabase settings upsert error:", settingsErr); hadError = true; }
 
-                return true;
+                return !hadError;
             } catch(e) {
                 console.warn("Supabase push exception:", e);
                 return false;
@@ -526,7 +590,7 @@
                 alert("Önce geçerli bir Supabase URL ve Key girip 'Bağlan & Kaydet' butonuna basınız.");
                 return;
             }
-            const baseUrl = window.location.href.split('?')[0].replace(/yonetici\.html|$/, 'personel.html');
+            const baseUrl = new URL('personel.html', window.location.href).href;
             const payload = btoa(unescape(encodeURIComponent(JSON.stringify(cfg))));
             const setupLink = `${baseUrl}#cloud_setup=${payload}`;
 
@@ -599,47 +663,44 @@
         }
 
         function getDeletedMemberNames() {
-            try {
-                return JSON.parse(localStorage.getItem('task_deleted_member_names') || '[]');
-            } catch(e) {
-                return [];
-            }
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_member_names'), []);
+            return Array.isArray(parsed) ? parsed : [];
         }
 
         // AKILLI BİRLEŞTİRME (Smart Merge):
-        // Sunucudan gelen liste, yerelde kayıt edilmiş personelleri ASLA silemez!
+        // Yerelde yeni eklenen personeller korunur; mevcut personellerde sunucu güncellemeleri önceliklidir.
         function mergeTeamMembers(localList, serverList) {
             if (!Array.isArray(localList)) localList = [];
             if (!Array.isArray(serverList)) serverList = [];
-            const deletedNames = getDeletedMemberNames();
+            const deletedNames = getDeletedMemberNames().map(trLower);
             const map = new Map();
 
-            // 1. Önce sunucudaki personelleri ekle (silinmemiş olanlar)
-            serverList.forEach(m => {
+            // 1. Önce yerel personelleri ekle (silinmemiş olanlar)
+            localList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = trLower(m.name);
                     if (!deletedNames.includes(key)) {
                         map.set(key, { ...m });
                     }
                 }
             });
 
-            // 2. Ardından yerel personelleri ekle / birleştir (yerel personeller daima korunur)
-            localList.forEach(m => {
+            // 2. Ardından sunucudaki personelleri ekle / birleştir (sunucu güncellemeleri önceliklidir)
+            serverList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = trLower(m.name);
                     if (!deletedNames.includes(key)) {
                         if (map.has(key)) {
-                            const existing = map.get(key);
+                            const localExisting = map.get(key);
                             map.set(key, {
-                                ...existing,
+                                ...localExisting,
                                 ...m,
-                                pin: m.pin || existing.pin || '1978',
-                                phone: m.phone || existing.phone || '',
-                                email: m.email || existing.email || '',
-                                title: m.title || existing.title || m.role || existing.role || 'Personel',
-                                role: m.role || existing.role || m.title || existing.title || 'Personel',
-                                status: m.status || existing.status || 'aktif'
+                                pin: m.pin || localExisting.pin || '1978',
+                                phone: m.phone || localExisting.phone || '',
+                                email: m.email || localExisting.email || '',
+                                title: m.title || m.role || localExisting.title || localExisting.role || 'Personel',
+                                role: m.role || m.title || localExisting.role || localExisting.title || 'Personel',
+                                status: m.status || localExisting.status || 'aktif'
                             });
                         } else {
                             map.set(key, { ...m });
@@ -652,11 +713,13 @@
         }
 
         async function syncWithServer(isManual = false) {
+            if (syncInProgress) return;
             // Son 6 saniye içinde yerel işlem yapıldıysa veya buluta veri gönderme işlemi devam ediyorsa ezilmeyi önle (manuel yenilemede pas geç)
-            if (!isManual && (pushInProgress || isRecentLocalAction(6000))) {
+            if (!isManual && (pushInProgressCount > 0 || isRecentLocalAction(6000))) {
                 return;
             }
 
+            syncInProgress = true;
             try {
                 let data = null;
                 if (supabaseClient) {
@@ -674,7 +737,7 @@
                     } catch(e) {}
                 }
 
-                if (!data) {
+                if (!data && CLOUD_DB_URL) {
                     try {
                         const cacheBuster = (CLOUD_DB_URL.includes('?') ? '&' : '?') + '_ts=' + Date.now();
                         const cloudRes = await fetch(CLOUD_DB_URL + cacheBuster, { 
@@ -697,7 +760,7 @@
                 }
 
                 if (data) {
-                    if (!isManual && (pushInProgress || isRecentLocalAction(6000))) {
+                    if (!isManual && (pushInProgressCount > 0 || isRecentLocalAction(6000))) {
                         return;
                     }
 
@@ -712,8 +775,8 @@
                     }
 
                     if (Array.isArray(data.deletedMemberNames) && data.deletedMemberNames.length > 0) {
-                        const localDelNames = getDeletedMemberNames();
-                        const mergedDelNames = Array.from(new Set([...localDelNames, ...data.deletedMemberNames.map(n => String(n).toLowerCase().trim())]));
+                        const localDelNames = getDeletedMemberNames().map(trLower);
+                        const mergedDelNames = Array.from(new Set([...localDelNames, ...data.deletedMemberNames.map(trLower)]));
                         if (mergedDelNames.length !== localDelNames.length) {
                             localStorage.setItem('task_deleted_member_names', JSON.stringify(mergedDelNames));
                         }
@@ -722,22 +785,24 @@
                     if (Array.isArray(data.tasks)) {
                         const deletedIds = getDeletedTaskIds();
                         // Silinmiş görevleri sunucudan tekrar gelse bile içeri alma
-                        const validServerTasks = data.tasks.filter(t => !deletedIds.includes(String(t.id)));
+                        const validServerTasks = data.tasks.filter(t => t && !deletedIds.includes(String(t.id)));
                         const normalizedServerTasks = normalizeTasks(validServerTasks);
                         const serverTasksStr = JSON.stringify(normalizedServerTasks);
                         if (serverTasksStr !== JSON.stringify(tasks)) {
                             tasks = normalizedServerTasks;
+                            syncWindowState();
                             localStorage.setItem('task_items', serverTasksStr);
                             changed = true;
                         }
                     }
 
                     if (Array.isArray(data.team)) {
-                        // Akıllı Birleştirme: Server'dan gelen liste yereldeki personelleri ASLA silemez!
+                        // Akıllı Birleştirme: Yerel yeni eklenenler korunur, sunucu güncellemeleri alınır
                         const mergedTeam = mergeTeamMembers(team, data.team);
                         const mergedStr = JSON.stringify(mergedTeam);
                         if (mergedStr !== JSON.stringify(team)) {
                             team = mergedTeam;
+                            syncWindowState();
                             localStorage.setItem('task_team_members', mergedStr);
                             updateTeamDatalist();
                             renderTeamCards();
@@ -766,9 +831,9 @@
 
                     if (Array.isArray(data.branches) && data.branches.length > 0) {
                         const sBranches = data.branches;
-                        if (JSON.stringify(sBranches) !== JSON.stringify(window.branches)) {
-                            window.branches = sBranches;
+                        if (JSON.stringify(sBranches) !== JSON.stringify(branches)) {
                             branches = sBranches;
+                            syncWindowState();
                             localStorage.setItem('task_branches', JSON.stringify(branches));
                             refreshBranchAndDepartmentSelects();
                             calculateAndRenderBranchLeague();
@@ -778,9 +843,9 @@
 
                     if (Array.isArray(data.departments) && data.departments.length > 0) {
                         const sDepts = data.departments;
-                        if (JSON.stringify(sDepts) !== JSON.stringify(window.departments)) {
-                            window.departments = sDepts;
+                        if (JSON.stringify(sDepts) !== JSON.stringify(departments)) {
                             departments = sDepts;
+                            syncWindowState();
                             localStorage.setItem('task_departments', JSON.stringify(departments));
                             refreshBranchAndDepartmentSelects();
                             changed = true;
@@ -803,57 +868,65 @@
             } catch (err) {
                 updateServerStatusBadge(false);
                 if (isManual) alert("Eşitleme sırasında hata oluştu. Yerel verileriniz korunmaktadır.");
+            } finally {
+                syncInProgress = false;
             }
         }
 
         async function pushDataToServer() {
-            pushInProgress = true;
-            lastLocalActionTime = Date.now();
+            pushInProgressCount++;
+            setLocalActionTimestamp();
 
             const rawData = {
                 tasks: tasks,
                 team: team,
-                branches: window.branches || DEFAULT_BRANCHES,
-                departments: window.departments || DEFAULT_DEPARTMENTS,
+                branches: branches || DEFAULT_BRANCHES,
+                departments: departments || DEFAULT_DEPARTMENTS,
                 notes: document.getElementById('managementNotes')?.value || localStorage.getItem('task_management_notes') || '',
                 adminPassword: localStorage.getItem('cancerez_admin_password') || '1978',
                 deletedIds: getDeletedTaskIds(),
                 deletedMemberNames: getDeletedMemberNames()
             };
 
-            if (supabaseClient) {
-                try {
-                    await pushToSupabase(rawData);
-                    updateServerStatusBadge(true);
-                } catch(e) {
-                    console.warn("Supabase push hatası:", e);
-                }
-            }
-
-            const cloudPayload = JSON.stringify(rawData);
-
+            let anySuccess = false;
             try {
-                const res = await fetch(CLOUD_DB_URL, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-                    body: cloudPayload
-                });
-                if (res.ok) updateServerStatusBadge(true);
-            } catch (err) {
-                console.warn("Buluta gönderilemedi:", err);
-            } finally {
-                pushInProgress = false;
-                lastLocalActionTime = Date.now();
-            }
+                if (supabaseClient) {
+                    try {
+                        const ok = await pushToSupabase(rawData);
+                        if (ok) anySuccess = true;
+                    } catch(e) {
+                        console.warn("Supabase push hatası:", e);
+                    }
+                }
 
-            if (isLocalEnvironment()) {
-                try {
-                    await fetch('/api/data', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(rawData)
-                    });
-                } catch(e) {}
+                if (CLOUD_DB_URL) {
+                    try {
+                        const res = await fetch(CLOUD_DB_URL, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                            body: JSON.stringify(rawData)
+                        });
+                        if (res.ok) anySuccess = true;
+                    } catch (err) {
+                        console.warn("Buluta gönderilemedi:", err);
+                    }
+                }
+
+                if (isLocalEnvironment()) {
+                    try {
+                        const res = await fetch('/api/data', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(rawData)
+                        });
+                        if (res.ok) anySuccess = true;
+                    } catch(e) {}
+                }
+
+                updateServerStatusBadge(anySuccess);
+            } finally {
+                pushInProgressCount = Math.max(0, pushInProgressCount - 1);
+                setLocalActionTimestamp();
             }
         }
 
@@ -861,8 +934,12 @@
         function checkAdminAuth() {
             const role = localStorage.getItem('cancerez_active_role');
             const isStaff = role === 'staff';
-            // Yönetici paneline girişte yetki kontrolü: Bu oturumda şifre doğrulanmamışsa şifre ekranı açık kalmalıdır
-            const isAuth = !isStaff && sessionStorage.getItem('cancerez_admin_auth') === 'true';
+            const rememberAdmin = localStorage.getItem('cancerez_remember_admin') === 'true';
+            const hasSession = sessionStorage.getItem('cancerez_admin_auth') === 'true';
+            if (!isStaff && rememberAdmin && !hasSession) {
+                sessionStorage.setItem('cancerez_admin_auth', 'true');
+            }
+            const isAuth = !isStaff && (hasSession || rememberAdmin);
             const overlay = document.getElementById('adminAuthOverlay');
             if (isAuth) {
                 if (overlay) {
@@ -915,11 +992,10 @@
             if (e) e.preventDefault();
             const input = document.getElementById('adminPassInput');
             const entered = (input ? input.value : '').trim();
-            const actualPass = localStorage.getItem('cancerez_admin_password') || '1978';
+            const actualPass = (localStorage.getItem('cancerez_admin_password') || '1978').trim();
 
-            // '1978', kullanıcının belirlediği şifre veya 'cankardesler' (kurtarma anahtarı)
-            // Şifre boş girilemez; personel boş basıp geçemez!
-            if (entered && (entered === actualPass || entered === '1978' || entered === 'cankardesler')) {
+            // Sadece mevcut yönetici şifresi geçerlidir (varsayılan ilk kurulum şifresi '1978')
+            if (entered && entered === actualPass) {
                 const remEl = document.getElementById('adminOverlayRememberMe');
                 const rememberMe = remEl ? (remEl.value === 'true') : true;
 
@@ -1024,9 +1100,9 @@
             errDiv.classList.add('hidden');
             scDiv.classList.add('hidden');
 
-            const currentActual = localStorage.getItem('cancerez_admin_password') || '1978';
+            const currentActual = (localStorage.getItem('cancerez_admin_password') || '1978').trim();
 
-            if (curInput !== currentActual && curInput !== '1978' && curInput !== 'cankardesler') {
+            if (!curInput || curInput !== currentActual) {
                 errText.innerText = "Mevcut yönetici şifreniz hatalı!";
                 errDiv.classList.remove('hidden');
                 document.getElementById('modalCurrentPass').select();
@@ -1049,12 +1125,13 @@
 
             // Yerel hafızaya kaydet ve buluta / yerel sunucuya hemen eşitle
             localStorage.setItem('cancerez_admin_password', newPass);
+            setLocalActionTimestamp();
             await pushDataToServer();
 
             scDiv.classList.remove('hidden');
             setTimeout(() => {
                 closeChangePasswordModal();
-                alert("✅ Yönetici giriş şifreniz başarıyla '" + newPass + "' olarak güncellendi ve tüm cihazlarınıza eşitlendi!");
+                alert("✅ Yönetici giriş şifreniz başarıyla güncellendi ve tüm cihazlarınıza eşitlendi!");
             }, 600);
         }
 
@@ -1065,9 +1142,17 @@
                     if (match && match[1]) {
                         const jsonStr = decodeURIComponent(escape(atob(match[1])));
                         const parsed = JSON.parse(jsonStr);
-                        if (parsed.url && parsed.key) {
-                            localStorage.setItem('cancerez_supabase_url', parsed.url);
-                            localStorage.setItem('cancerez_supabase_key', parsed.key);
+                        const rawUrl = (parsed && typeof parsed.url === 'string') ? parsed.url.trim().replace(/\/+$/, '') : '';
+                        const rawKey = (parsed && typeof parsed.key === 'string') ? parsed.key.trim() : '';
+                        const isValidSupabaseUrl = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(rawUrl);
+                        if (isValidSupabaseUrl && rawKey.length >= 20) {
+                            const host = new URL(rawUrl).host;
+                            if (confirm(`Bu bağlantı cihazınızı şu Supabase bulut sunucusuna bağlamak istiyor:\n\n${host}\n\nOnaylıyor musunuz?`)) {
+                                localStorage.setItem('cancerez_supabase_url', rawUrl);
+                                localStorage.setItem('cancerez_supabase_key', rawKey);
+                            }
+                        } else {
+                            console.warn("Geçersiz cloud_setup URL veya anahtar reddedildi.");
                         }
                     }
                 } catch(e) {
@@ -1093,7 +1178,7 @@
             updateTeamDatalist();
             renderApp();
             updateNotificationIconUI();
-            updateServerStatusBadge(true);
+            updateServerStatusBadge(false);
 
             // Otomatik Senkronizasyon:
             // Şirket içi yerel sunucuda (sunucu.py) kotasızdır, her 3 saniyede bir kontrol eder.
@@ -1110,35 +1195,73 @@
             }
         });
 
+        // Güvenli olay delegasyonu: inline onclick XSS riskini ortadan kaldırır
+        document.addEventListener('click', (e) => {
+            const actionEl = e.target.closest('[data-action]');
+            if (!actionEl) return;
+            const action = actionEl.getAttribute('data-action');
+            const val = actionEl.getAttribute('data-value') || '';
+            const taskId = actionEl.getAttribute('data-task-id') || '';
+            if (actionEl.hasAttribute('data-stop-prop')) {
+                e.stopPropagation();
+            }
+            switch (action) {
+                case 'filter-branch': filterTasksByBranch(val); break;
+                case 'filter-person': filterAndShowTasksByPerson(val); break;
+                case 'open-email': openEmailModal(val); break;
+                case 'open-whatsapp-member': openWhatsAppMember(val); break;
+                case 'quick-whatsapp-member': closeQuickMailPickerModal(); openWhatsAppMember(val); break;
+                case 'quick-email-member': closeQuickMailPickerModal(); openEmailModal(val); break;
+                case 'open-comments': openTaskCommentsModal(taskId); break;
+                case 'open-whatsapp-task': openWhatsAppTask(taskId); break;
+                case 'toggle-task-status': toggleTaskStatus(taskId); break;
+                case 'edit-task': editTask(taskId); break;
+                case 'delete-task': deleteTask(taskId); break;
+                case 'edit-branch': editBranchName(val); break;
+                case 'delete-branch': deleteBranchItem(val); break;
+                case 'edit-dept': editDeptName(val); break;
+                case 'delete-dept': deleteDeptItem(val); break;
+            }
+        });
+
         // Diğer sekmelerden (personel.html) gelen değişiklikleri anında senkronize et
         window.addEventListener('storage', (e) => {
             if (e.key === 'task_items') {
                 const deletedIds = getDeletedTaskIds();
-                const raw = JSON.parse(e.newValue || '[]');
-                tasks = normalizeTasks(raw.filter(t => !deletedIds.includes(String(t.id))));
+                const raw = safeJsonParse(e.newValue, []);
+                tasks = normalizeTasks(Array.isArray(raw) ? raw.filter(t => t && !deletedIds.includes(String(t.id))) : []);
+                syncWindowState();
                 renderApp();
                 if (activeCommentTaskId) {
                     const curTask = tasks.find(t => String(t.id) === String(activeCommentTaskId));
                     if (curTask) renderTaskCommentsList(curTask);
                 }
             } else if (e.key === 'task_team_members') {
-                team = JSON.parse(e.newValue || '[]');
+                const parsedTeam = safeJsonParse(e.newValue, []);
+                team = Array.isArray(parsedTeam) ? parsedTeam : [];
+                syncWindowState();
                 updateTeamDatalist();
                 renderApp();
             }
         });
 
         function saveData() {
-            lastLocalActionTime = Date.now();
+            setLocalActionTimestamp();
+            syncWindowState();
             localStorage.setItem('task_team_members', JSON.stringify(team));
             localStorage.setItem('task_items', JSON.stringify(tasks));
+            localStorage.setItem('cancerez_storage_initialized', 'true');
             pushDataToServer();
         }
 
         function saveManagementNotes() {
-            lastLocalActionTime = Date.now();
-            localStorage.setItem('task_management_notes', document.getElementById('managementNotes').value);
-            pushDataToServer();
+            setLocalActionTimestamp();
+            const val = document.getElementById('managementNotes')?.value || '';
+            localStorage.setItem('task_management_notes', val);
+            if (managementNotesDebounceTimer) clearTimeout(managementNotesDebounceTimer);
+            managementNotesDebounceTimer = setTimeout(() => {
+                pushDataToServer();
+            }, 600);
         }
 
         function updateTeamDatalist() {
@@ -1208,7 +1331,11 @@
                 const branchTasks = tasks.filter(t => (t.branch || 'Merkez / Genel') === branchName);
                 const total = branchTasks.length;
                 const completed = branchTasks.filter(t => t.status === 'Tamamlandı').length;
-                const delayed = branchTasks.filter(t => t.status !== 'Tamamlandı' && t.dueDate && new Date(t.dueDate) < now).length;
+                const delayed = branchTasks.filter(t => {
+                    if (t.status === 'Tamamlandı' || !t.dueDate) return false;
+                    const d = parseLocalDate(t.dueDate);
+                    return d && d < now;
+                }).length;
                 const open = total - completed;
                 const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
                 return {
@@ -1253,7 +1380,7 @@
                 else if (b.pct < 75) colorBar = 'bg-amber-500';
 
                 return `
-                <div onclick="filterTasksByBranch('${escapeHtml(b.name)}')" title="${escapeHtml(b.name)} görevlerini filtrele" class="rounded-2xl p-4 border ${borderClass} hover:border-[#A6192E] transition-all cursor-pointer group shadow-2xs hover:shadow-md flex flex-col justify-between">
+                <div data-action="filter-branch" data-value="${escapeHtml(b.name)}" title="${escapeHtml(b.name)} görevlerini filtrele" class="rounded-2xl p-4 border ${borderClass} hover:border-[#A6192E] transition-all cursor-pointer group shadow-2xs hover:shadow-md flex flex-col justify-between">
                     <div>
                         <div class="flex items-center justify-between gap-2 mb-2">
                             <div class="flex items-center gap-1.5 truncate">
@@ -1288,8 +1415,21 @@
         function filterTasksByBranch(branchName) {
             switchMainPage(2);
             const searchInput = document.getElementById('searchInput');
-            if (searchInput) {
-                searchInput.value = branchName;
+            if (searchInput) searchInput.value = '';
+            const statusFilter = document.getElementById('statusFilter');
+            if (statusFilter) statusFilter.value = 'ALL';
+            const monthFilter = document.getElementById('monthFilter');
+            if (monthFilter) monthFilter.value = 'ALL';
+            const branchFilter = document.getElementById('branchFilter');
+            if (branchFilter) {
+                let hasOption = Array.from(branchFilter.options).some(o => o.value === branchName);
+                if (!hasOption && branchName) {
+                    const opt = document.createElement('option');
+                    opt.value = branchName;
+                    opt.textContent = branchName;
+                    branchFilter.appendChild(opt);
+                }
+                branchFilter.value = branchName;
             }
             renderApp();
             const tableEl = document.getElementById('tableViewContainer');
@@ -1323,7 +1463,7 @@
             const urlTextEl = document.getElementById('qrCardUrlText');
             const imgEl = document.getElementById('qrCardImage');
 
-            const baseUrl = window.location.href.split('?')[0].replace(/yonetici\.html|$/, 'personel.html');
+            const baseUrl = new URL('personel.html', window.location.href).href;
             const targetUrl = `${baseUrl}?branch=${encodeURIComponent(branchName)}`;
 
             if (titleEl) titleEl.innerText = branchName;
@@ -1349,6 +1489,10 @@
             const printContent = document.getElementById('qrPrintArea')?.innerHTML;
             if (!printContent) return;
             const win = window.open('', '_blank', 'width=500,height=650');
+            if (!win) {
+                alert("Yazdırma penceresi tarayıcı tarafından engellendi. Lütfen açılır pencerelere (popup) izin veriniz.");
+                return;
+            }
             win.document.write(`
                 <!DOCTYPE html>
                 <html>
@@ -1397,10 +1541,19 @@
             return ('Notification' in window);
         }
 
+        let sharedAudioCtx = null;
         function playInAppBeep() {
             if (localStorage.getItem('cancerez_audio_muted') === 'true') return;
             try {
-                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+                    sharedAudioCtx = new AudioCtx();
+                }
+                if (sharedAudioCtx.state === 'suspended') {
+                    sharedAudioCtx.resume().catch(() => {});
+                }
+                const ctx = sharedAudioCtx;
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.connect(gain);
@@ -1410,6 +1563,9 @@
                 osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
                 gain.gain.setValueAtTime(0.2, ctx.currentTime);
                 gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.25);
+                osc.onended = () => {
+                    try { osc.disconnect(); gain.disconnect(); } catch(e) {}
+                };
                 osc.start();
                 osc.stop(ctx.currentTime + 0.25);
             } catch(e) {}
@@ -1695,7 +1851,11 @@
             const total = currentTasks.length;
             const completed = currentTasks.filter(t => t.status === 'Tamamlandı').length;
             const open = currentTasks.filter(t => t.status !== 'Tamamlandı').length;
-            const delayed = currentTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+            const delayed = currentTasks.filter(t => {
+                if (t.status === 'Tamamlandı') return false;
+                const d = parseLocalDate(t.dueDate);
+                return d && d < now;
+            }).length;
 
             const completionPct = total > 0 ? Math.round((completed / total) * 100) : 0;
             const delayedPct = total > 0 ? Math.round((delayed / total) * 100) : 0;
@@ -1729,6 +1889,12 @@
 
         function filterTasksByQuickType(type) {
             switchMainPage(2);
+            const searchInput = document.getElementById('searchInput');
+            if (searchInput) searchInput.value = '';
+            const branchFilter = document.getElementById('branchFilter');
+            if (branchFilter) branchFilter.value = 'ALL';
+            const monthFilter = document.getElementById('monthFilter');
+            if (monthFilter) monthFilter.value = 'ALL';
             const select = document.getElementById('statusFilter');
             if (select) {
                 select.value = type;
@@ -1763,8 +1929,8 @@
 
             tasks.forEach(t => {
                 if (t.status === 'Tamamlandı') return;
-                const d = new Date(t.dueDate);
-                d.setHours(0,0,0,0);
+                const d = parseLocalDate(t.dueDate);
+                if (!d) return;
 
                 if (d < now) {
                     delayedTasks.push(t);
@@ -1811,7 +1977,7 @@
                                     <div class="text-xs text-rose-200/90 mt-1.5 flex items-center gap-1.5 flex-wrap">
                                         <span class="font-medium text-stone-300">Gecikmedeki Personeller:</span>
                                         ${delayedOwnerNames.map(name => `
-                                            <button onclick="openWhatsAppMember('${escapeHtml(name)}')" title="${name} kişisine WhatsApp'tan hatırlatma at" class="inline-flex items-center gap-1 font-semibold text-white bg-white/10 hover:bg-rose-600/60 px-2 py-0.5 rounded-lg text-[11px] transition-all border border-white/10 cursor-pointer active:scale-95">
+                                            <button data-action="open-whatsapp-member" data-value="${escapeHtml(name)}" title="${escapeHtml(name)} kişisine WhatsApp'tan hatırlatma at" class="inline-flex items-center gap-1 font-semibold text-white bg-white/10 hover:bg-rose-600/60 px-2 py-0.5 rounded-lg text-[11px] transition-all border border-white/10 cursor-pointer active:scale-95">
                                                 <i class="fa-brands fa-whatsapp text-emerald-400"></i> ${escapeHtml(name)} <span class="bg-rose-500/40 text-rose-100 px-1 rounded text-[10px] font-bold">${delayedOwnersMap[name]}</span>
                                             </button>
                                         `).join('')}
@@ -1929,7 +2095,7 @@
             }
 
             tbody.innerHTML = ownerList.map((ownerName, idx) => {
-                const member = team.find(m => m.name.toLowerCase().trim() === ownerName.toLowerCase().trim()) || {
+                const member = team.find(m => trLower(m.name) === trLower(ownerName)) || {
                     name: ownerName,
                     title: "Ekip Üyesi",
                     phone: "-",
@@ -1937,20 +2103,24 @@
                     email: ""
                 };
 
-                const personTasks = tasks.filter(t => (t.owner || t.assignee || '').toLowerCase().trim() === ownerName.toLowerCase().trim() && !isTaskOlderThan1Month(t));
+                const personTasks = tasks.filter(t => trLower(t.owner || t.assignee) === trLower(ownerName) && !isTaskOlderThan1Month(t));
                 const pTotal = personTasks.length;
                 const pCompleted = personTasks.filter(t => t.status === 'Tamamlandı').length;
                 const pOpen = personTasks.filter(t => t.status !== 'Tamamlandı').length;
-                const pDelayed = personTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+                const pDelayed = personTasks.filter(t => {
+                    if (t.status === 'Tamamlandı') return false;
+                    const d = parseLocalDate(t.dueDate);
+                    return d && d < now;
+                }).length;
                 const pPct = pTotal > 0 ? Math.round((pCompleted / pTotal) * 100) : 0;
 
                 return `
-                    <tr class="report-person-row hover:bg-[#FAF7F2] transition-colors cursor-pointer" onclick="openEmailModal('${escapeHtml(ownerName)}')">
+                    <tr class="report-person-row hover:bg-[#FAF7F2] transition-colors cursor-pointer" data-action="open-email" data-value="${escapeHtml(ownerName)}">
                         <td class="py-3 px-4 text-center font-bold text-[#824701]">${idx + 1}</td>
                         <td class="py-3 px-4">
                             <div class="flex items-center gap-3">
                                 <div class="w-9 h-9 rounded-xl bg-[#31261D] text-[#FFBF3F] border border-[#FFBF3F]/30 flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
-                                    ${getInitials(member.name)}
+                                    ${escapeHtml(getInitials(member.name))}
                                 </div>
                                 <div>
                                     <h5 class="font-bold text-[#31261D] text-xs hover:text-[#A6192E] transition-colors">${escapeHtml(member.name)}</h5>
@@ -1976,15 +2146,15 @@
                         </td>
                         <td class="py-3 px-4 text-center no-print" onclick="event.stopPropagation()">
                             <div class="flex items-center justify-center gap-1.5 flex-wrap">
-                                <button onclick="filterAndShowTasksByPerson('${escapeHtml(ownerName)}')" title="Bu personelin görevlerini görüntüle" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF9ED] hover:bg-[#FFBF3F] text-[#824701] hover:text-[#31261D] font-bold text-xs transition-all border border-[#FFBF3F]/40 shadow-2xs cursor-pointer">
+                                <button data-action="filter-person" data-value="${escapeHtml(ownerName)}" data-stop-prop="1" title="Bu personelin görevlerini görüntüle" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF9ED] hover:bg-[#FFBF3F] text-[#824701] hover:text-[#31261D] font-bold text-xs transition-all border border-[#FFBF3F]/40 shadow-2xs cursor-pointer">
                                     <i class="fa-solid fa-list-check text-xs"></i>
                                     <span>Görevleri (${pTotal})</span>
                                 </button>
-                                <button onclick="openWhatsAppMember('${escapeHtml(ownerName)}')" title="WhatsApp ile Durum Özeti Gönder" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#F4F9F0] hover:bg-[#1E340C] text-[#1E340C] hover:text-white font-bold text-xs transition-all border border-[#1E340C]/20 shadow-2xs cursor-pointer">
+                                <button data-action="open-whatsapp-member" data-value="${escapeHtml(ownerName)}" data-stop-prop="1" title="WhatsApp ile Durum Özeti Gönder" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#F4F9F0] hover:bg-[#1E340C] text-[#1E340C] hover:text-white font-bold text-xs transition-all border border-[#1E340C]/20 shadow-2xs cursor-pointer">
                                     <i class="fa-brands fa-whatsapp text-sm"></i>
                                     <span>WhatsApp</span>
                                 </button>
-                                <button onclick="openEmailModal('${escapeHtml(ownerName)}')" title="Gmail Raporu Gönder" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-[#A6192E] text-[#A6192E] hover:text-white font-bold text-xs transition-all border border-rose-200 shadow-2xs cursor-pointer">
+                                <button data-action="open-email" data-value="${escapeHtml(ownerName)}" data-stop-prop="1" title="Gmail Raporu Gönder" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-[#A6192E] text-[#A6192E] hover:text-white font-bold text-xs transition-all border border-rose-200 shadow-2xs cursor-pointer">
                                     <i class="fa-solid fa-envelope text-[10px]"></i>
                                     <span>Gmail</span>
                                 </button>
@@ -2017,7 +2187,8 @@
             now.setHours(0,0,0,0);
 
             container.innerHTML = quickTasks.map((task, idx) => {
-                const isOverdue = task.status !== 'Tamamlandı' && new Date(task.dueDate) < now;
+                const parsedDue = parseLocalDate(task.dueDate);
+                const isOverdue = task.status !== 'Tamamlandı' && parsedDue && parsedDue < now;
                 const isCompleted = task.status === 'Tamamlandı';
                 const dateFormatted = formatTurkishDate(task.dueDate);
 
@@ -2044,7 +2215,7 @@
                                     <i class="fa-solid fa-user text-[10px]"></i> ${escapeHtml(task.owner || 'Atanmamış')}
                                 </span>
                                 <span class="text-[11px] font-medium text-stone-500">
-                                    • Termin: <strong class="${isOverdue ? 'text-[#A6192E]' : 'text-[#31261D]'}">${dateFormatted}</strong>
+                                    • Termin: <strong class="${isOverdue ? 'text-[#A6192E]' : 'text-[#31261D]'}">${escapeHtml(dateFormatted)}</strong>
                                 </span>
                             </div>
                             <h4 class="font-bold text-[#31261D] text-xs sm:text-sm ${isCompleted ? 'line-through text-stone-400' : ''}">
@@ -2056,18 +2227,18 @@
                         </div>
 
                         <div class="flex items-center gap-2 self-end md:self-center shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-[#E8DFC8] w-full md:w-auto justify-end flex-wrap">
-                            <button onclick="openTaskCommentsModal(${task.id})" class="px-3 py-1.5 bg-[#FAF7F2] hover:bg-blue-50 text-blue-900 font-bold text-xs rounded-xl border border-blue-200 transition-all cursor-pointer flex items-center gap-1.5">
+                            <button data-action="open-comments" data-task-id="${escapeHtml(task.id)}" class="px-3 py-1.5 bg-[#FAF7F2] hover:bg-blue-50 text-blue-900 font-bold text-xs rounded-xl border border-blue-200 transition-all cursor-pointer flex items-center gap-1.5">
                                 <i class="fa-regular fa-comment-dots text-blue-700"></i>
                                 <span>Notlar (${(task.comments && task.comments.length) || 0})</span>
                             </button>
-                            <button onclick="editTask(${task.id})" class="px-3 py-1.5 bg-[#FAF7F2] hover:bg-[#F2ECE0] text-[#31261D] font-bold text-xs rounded-xl border border-[#E8DFC8] transition-all cursor-pointer flex items-center gap-1">
+                            <button data-action="edit-task" data-task-id="${escapeHtml(task.id)}" class="px-3 py-1.5 bg-[#FAF7F2] hover:bg-[#F2ECE0] text-[#31261D] font-bold text-xs rounded-xl border border-[#E8DFC8] transition-all cursor-pointer flex items-center gap-1">
                                 <i class="fa-solid fa-pen-to-square text-[#A6192E]"></i>
                                 <span>Düzenle</span>
                             </button>
-                            <button onclick="deleteTask(${task.id})" title="Görevi Sil" class="p-1.5 bg-[#FAF7F2] hover:bg-rose-50 text-stone-500 hover:text-[#A6192E] rounded-xl border border-[#E8DFC8] transition-colors cursor-pointer">
+                            <button data-action="delete-task" data-task-id="${escapeHtml(task.id)}" title="Görevi Sil" class="p-1.5 bg-[#FAF7F2] hover:bg-rose-50 text-stone-500 hover:text-[#A6192E] rounded-xl border border-[#E8DFC8] transition-colors cursor-pointer">
                                 <i class="fa-regular fa-trash-can text-xs"></i>
                             </button>
-                            <button onclick="filterAndShowTasksByPerson('${escapeHtml(task.owner)}')" class="px-3 py-1.5 bg-[#A6192E] hover:bg-[#8C1224] text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1">
+                            <button data-action="filter-person" data-value="${escapeHtml(task.owner)}" class="px-3 py-1.5 bg-[#A6192E] hover:bg-[#8C1224] text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1">
                                 <span>Aksiyon Listesinde İncele</span>
                                 <i class="fa-solid fa-arrow-right text-[10px]"></i>
                             </button>
@@ -2078,22 +2249,19 @@
         }
 
         function getFilteredTasks() {
-            const search = document.getElementById('searchInput').value.toLowerCase().trim();
+            const search = trLower(document.getElementById('searchInput').value);
             const branchFilter = document.getElementById('branchFilter')?.value || 'ALL';
             const statusFilter = document.getElementById('statusFilter').value;
             const monthFilter = document.getElementById('monthFilter').value;
             const now = new Date();
             now.setHours(0,0,0,0);
 
-            const activeTasks = (window.tasks && Array.isArray(window.tasks) && window.tasks.length > 0) 
-                ? window.tasks 
-                : (tasks && Array.isArray(tasks) && tasks.length > 0 ? tasks : DEFAULT_INIT_TASKS);
+            const activeTasks = Array.isArray(tasks) ? tasks : [];
 
             return activeTasks.filter(item => {
-                const itemDate = new Date(item.dueDate);
-                itemDate.setHours(0,0,0,0);
-                const isDelayed = item.status !== 'Tamamlandı' && itemDate < now;
-                const isDueToday = item.status !== 'Tamamlandı' && itemDate.getTime() === now.getTime();
+                const itemDate = parseLocalDate(item.dueDate);
+                const isDelayed = item.status !== 'Tamamlandı' && itemDate && itemDate < now;
+                const isDueToday = item.status !== 'Tamamlandı' && itemDate && itemDate.getTime() === now.getTime();
                 const isOlderThan1Month = isTaskOlderThan1Month(item);
 
                 // 1 Ay Kuralı: Eğer "Archived" seçildiyse SADECE 1 aydan eski tamamlananları göster
@@ -2106,9 +2274,7 @@
 
                 if (branchFilter !== 'ALL' && (item.branch || 'Merkez / Genel') !== branchFilter) return false;
                 const isThisWeek = () => {
-                    if (!item.dueDate) return false;
-                    const d = new Date(item.dueDate);
-                    d.setHours(0,0,0,0);
+                    if (!itemDate) return false;
                     const day = now.getDay() || 7;
                     const monday = new Date(now);
                     monday.setDate(now.getDate() - (day - 1));
@@ -2116,21 +2282,22 @@
                     const sunday = new Date(monday);
                     sunday.setDate(monday.getDate() + 6);
                     sunday.setHours(23,59,59,999);
-                    return d >= monday && d <= sunday;
+                    return itemDate >= monday && itemDate <= sunday;
                 };
 
+                if (statusFilter === 'Bekleyen' && item.status === 'Tamamlandı') return false;
                 if (statusFilter === 'Geciken' && !isDelayed) return false;
                 if (statusFilter === 'Bugun' && !isDueToday) return false;
                 if (statusFilter === 'ThisWeek' && !isThisWeek()) return false;
-                if (statusFilter !== 'ALL' && statusFilter !== 'Geciken' && statusFilter !== 'Bugun' && statusFilter !== 'ThisWeek' && statusFilter !== 'Archived' && item.status !== statusFilter) return false;
+                if (statusFilter !== 'ALL' && statusFilter !== 'Bekleyen' && statusFilter !== 'Geciken' && statusFilter !== 'Bugun' && statusFilter !== 'ThisWeek' && statusFilter !== 'Archived' && item.status !== statusFilter) return false;
 
                 if (monthFilter !== 'ALL') {
-                    const taskMonth = new Date(item.dueDate).getMonth() + 1;
-                    if (taskMonth !== parseInt(monthFilter)) return false;
+                    const taskMonth = itemDate ? (itemDate.getMonth() + 1) : 0;
+                    if (taskMonth !== parseInt(monthFilter, 10)) return false;
                 }
 
                 if (search) {
-                    const textContent = `${item.title} ${item.department} ${item.action} ${item.owner} ${item.branch || ''}`.toLowerCase();
+                    const textContent = trLower(`${item.title} ${item.department} ${item.action} ${item.owner} ${item.branch || ''}`);
                     if (!textContent.includes(search)) return false;
                 }
 
@@ -2151,7 +2318,8 @@
             } else {
                 emptyState.classList.add('hidden');
                 tbody.innerHTML = filtered.map((task, idx) => {
-                    const isOverdue = task.status !== 'Tamamlandı' && new Date(task.dueDate) < now;
+                    const parsedDue = parseLocalDate(task.dueDate);
+                    const isOverdue = task.status !== 'Tamamlandı' && parsedDue && parsedDue < now;
                     const dateFormatted = formatTurkishDate(task.dueDate);
 
                     let statusBadge = '';
@@ -2185,35 +2353,35 @@
                             <td class="py-3 px-4 text-[#31261D] leading-relaxed">${escapeHtml(task.action)}</td>
                             <td class="py-3 px-3 font-semibold text-[#31261D]">
                                 <div class="inline-flex items-center gap-1.5 px-2 py-1 rounded-xl border border-[#E8DFC8] bg-[#FAF7F2] cursor-pointer hover:bg-white transition-colors"
-                                     onclick="openEmailModal('${escapeHtml(task.owner)}')">
+                                     data-action="open-email" data-value="${escapeHtml(task.owner)}">
                                     <span class="w-5 h-5 rounded-full bg-[#31261D] text-[#FFBF3F] border border-[#FFBF3F]/30 flex items-center justify-center text-[9px] font-black">
-                                        ${getInitials(task.owner)}
+                                        ${escapeHtml(getInitials(task.owner))}
                                     </span>
                                     <span class="font-bold text-[#31261D] text-xs">${escapeHtml(task.owner)}</span>
                                 </div>
                             </td>
                             <td class="py-3 px-3 text-center font-bold ${isOverdue ? 'text-[#A6192E]' : 'text-[#31261D]'}">
-                                ${dateFormatted}
+                                ${escapeHtml(dateFormatted)}
                             </td>
-                            <td class="py-3 px-3 text-center cursor-pointer select-none" onclick="toggleTaskStatus(${task.id})" title="Durumu değiştirmek için tıklayın">
+                            <td class="py-3 px-3 text-center cursor-pointer select-none" data-action="toggle-task-status" data-task-id="${escapeHtml(task.id)}" title="Durumu değiştirmek için tıklayın">
                                 ${statusBadge}
                             </td>
                             <td class="py-3 px-3 text-center no-print">
                                 <div class="flex items-center justify-center gap-1">
-                                    <button onclick="openTaskCommentsModal(${task.id})" title="Görev Notları & Yorumlar (${(task.comments && task.comments.length) || 0})" class="p-1.5 text-[#5C4A3C] hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer relative">
+                                    <button data-action="open-comments" data-task-id="${escapeHtml(task.id)}" title="Görev Notları & Yorumlar (${(task.comments && task.comments.length) || 0})" class="p-1.5 text-[#5C4A3C] hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer relative">
                                         <i class="fa-regular fa-comment-dots text-sm"></i>
                                         ${(task.comments && task.comments.length > 0) ? `<span class="absolute -top-1 -right-1 bg-blue-600 text-white rounded-full text-[9px] min-w-[16px] h-4 px-1 flex items-center justify-center font-bold">${task.comments.length}</span>` : ''}
                                     </button>
-                                    <button onclick="openWhatsAppTask('${task.id}')" title="Sorumluya WhatsApp ile Bildir" class="p-1.5 text-[#5C4A3C] hover:text-[#1E340C] hover:bg-[#F4F9F0] rounded-lg transition-colors cursor-pointer">
+                                    <button data-action="open-whatsapp-task" data-task-id="${escapeHtml(task.id)}" title="Sorumluya WhatsApp ile Bildir" class="p-1.5 text-[#5C4A3C] hover:text-[#1E340C] hover:bg-[#F4F9F0] rounded-lg transition-colors cursor-pointer">
                                         <i class="fa-brands fa-whatsapp text-sm"></i>
                                     </button>
-                                    <button onclick="toggleTaskStatus(${task.id})" title="${task.status === 'Tamamlandı' ? 'Görevi Tekrar Aç' : 'Görevi Tamamlandı Yap'}" class="p-1.5 ${task.status === 'Tamamlandı' ? 'text-[#1E340C] bg-[#F4F9F0] hover:bg-[#FFF6E0] hover:text-[#824701]' : 'text-[#5C4A3C] hover:text-[#1E340C] hover:bg-[#F4F9F0]'} rounded-lg transition-colors cursor-pointer">
+                                    <button data-action="toggle-task-status" data-task-id="${escapeHtml(task.id)}" title="${task.status === 'Tamamlandı' ? 'Görevi Tekrar Aç' : 'Görevi Tamamlandı Yap'}" class="p-1.5 ${task.status === 'Tamamlandı' ? 'text-[#1E340C] bg-[#F4F9F0] hover:bg-[#FFF6E0] hover:text-[#824701]' : 'text-[#5C4A3C] hover:text-[#1E340C] hover:bg-[#F4F9F0]'} rounded-lg transition-colors cursor-pointer">
                                         <i class="fa-solid ${task.status === 'Tamamlandı' ? 'fa-rotate-left' : 'fa-check'}"></i>
                                     </button>
-                                    <button onclick="editTask(${task.id})" title="Düzenle" class="p-1.5 text-[#5C4A3C] hover:text-[#A6192E] hover:bg-rose-50 rounded-lg transition-colors cursor-pointer">
+                                    <button data-action="edit-task" data-task-id="${escapeHtml(task.id)}" title="Düzenle" class="p-1.5 text-[#5C4A3C] hover:text-[#A6192E] hover:bg-rose-50 rounded-lg transition-colors cursor-pointer">
                                         <i class="fa-solid fa-pen"></i>
                                     </button>
-                                    <button onclick="deleteTask(${task.id})" title="Sil" class="p-1.5 text-[#5C4A3C] hover:text-[#A6192E] hover:bg-rose-50 rounded-lg transition-colors cursor-pointer">
+                                    <button data-action="delete-task" data-task-id="${escapeHtml(task.id)}" title="Sil" class="p-1.5 text-[#5C4A3C] hover:text-[#A6192E] hover:bg-rose-50 rounded-lg transition-colors cursor-pointer">
                                         <i class="fa-regular fa-trash-can"></i>
                                     </button>
                                 </div>
@@ -2239,7 +2407,8 @@
             now.setHours(0,0,0,0);
 
             taskList.forEach(task => {
-                const isOverdue = task.status !== 'Tamamlandı' && new Date(task.dueDate) < now;
+                const parsedDue = parseLocalDate(task.dueDate);
+                const isOverdue = task.status !== 'Tamamlandı' && parsedDue && parsedDue < now;
                 const cardHtml = `
                     <div class="bg-white p-3.5 rounded-2xl shadow-2xs border border-[#E8DFC8] hover:shadow-md transition-shadow">
                         <div class="flex items-start justify-between gap-1.5 mb-1.5 flex-wrap">
@@ -2255,22 +2424,22 @@
                         </div>
                         <p class="text-[11px] text-[#5C4A3C] mb-2.5 line-clamp-2 leading-relaxed">${escapeHtml(task.action)}</p>
                         <div class="flex items-center justify-between pt-2 border-t border-[#E8DFC8]/60 text-[10px] text-[#5C4A3C]">
-                            <div class="inline-flex items-center gap-1 font-bold text-[#31261D] cursor-pointer hover:text-[#A6192E]" onclick="openEmailModal('${escapeHtml(task.owner)}')">
+                            <div class="inline-flex items-center gap-1 font-bold text-[#31261D] cursor-pointer hover:text-[#A6192E]" data-action="open-email" data-value="${escapeHtml(task.owner)}">
                                 <i class="fa-solid fa-user-tie text-[#A6192E]"></i> ${escapeHtml(task.owner)}
                             </div>
-                            <span class="${isOverdue ? 'text-[#A6192E] font-bold' : 'text-[#5C4A3C]'}"><i class="fa-regular fa-calendar"></i> ${formatTurkishDate(task.dueDate)}</span>
+                            <span class="${isOverdue ? 'text-[#A6192E] font-bold' : 'text-[#5C4A3C]'}"><i class="fa-regular fa-calendar"></i> ${escapeHtml(formatTurkishDate(task.dueDate))}</span>
                         </div>
                         <div class="flex items-center justify-between gap-1 mt-2 pt-1.5 border-t border-[#FAF7F2] flex-wrap">
-                            <button onclick="openTaskCommentsModal(${task.id})" class="text-[10px] text-blue-700 hover:text-blue-900 font-bold flex items-center gap-1 cursor-pointer">
+                            <button data-action="open-comments" data-task-id="${escapeHtml(task.id)}" class="text-[10px] text-blue-700 hover:text-blue-900 font-bold flex items-center gap-1 cursor-pointer">
                                 <i class="fa-regular fa-comment-dots"></i>
                                 <span>Notlar (${(task.comments && task.comments.length) || 0})</span>
                             </button>
                             <div class="flex items-center gap-1.5 ml-auto">
-                                <button onclick="openWhatsAppTask('${task.id}')" title="WhatsApp ile Hatırlat" class="text-[11px] text-[#1E340C] hover:text-[#2C4A14] flex items-center gap-1 font-bold cursor-pointer">
+                                <button data-action="open-whatsapp-task" data-task-id="${escapeHtml(task.id)}" title="WhatsApp ile Hatırlat" class="text-[11px] text-[#1E340C] hover:text-[#2C4A14] flex items-center gap-1 font-bold cursor-pointer">
                                     <i class="fa-brands fa-whatsapp text-sm"></i>
                                 </button>
-                                <button onclick="editTask(${task.id})" class="text-[10px] text-[#824701] hover:underline font-bold px-1 cursor-pointer">Düzenle</button>
-                                <button onclick="toggleTaskStatus(${task.id})" class="text-[10px] text-[#1E340C] hover:underline px-1.5 py-0.5 bg-[#F4F9F0] rounded font-bold cursor-pointer">${task.status === 'Tamamlandı' ? 'Tekrar Aç' : 'Tamamla'}</button>
+                                <button data-action="edit-task" data-task-id="${escapeHtml(task.id)}" class="text-[10px] text-[#824701] hover:underline font-bold px-1 cursor-pointer">Düzenle</button>
+                                <button data-action="toggle-task-status" data-task-id="${escapeHtml(task.id)}" class="text-[10px] text-[#1E340C] hover:underline px-1.5 py-0.5 bg-[#F4F9F0] rounded font-bold cursor-pointer">${task.status === 'Tamamlandı' ? 'Tekrar Aç' : 'Tamamla'}</button>
                             </div>
                         </div>
                     </div>
@@ -2297,16 +2466,20 @@
             now.setHours(0,0,0,0);
 
             list.innerHTML = team.map(member => {
-                const personTasks = tasks.filter(t => t.owner.toLowerCase().trim() === member.name.toLowerCase().trim());
+                const personTasks = tasks.filter(t => trLower(t.owner) === trLower(member.name));
                 const total = personTasks.length;
-                const delayed = personTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+                const delayed = personTasks.filter(t => {
+                    if (t.status === 'Tamamlandı') return false;
+                    const d = parseLocalDate(t.dueDate);
+                    return d && d < now;
+                }).length;
                 const open = personTasks.filter(t => t.status !== 'Tamamlandı').length;
 
                 return `
                     <div class="p-3 rounded-2xl border border-[#E8DFC8] bg-[#FAF7F2] hover:bg-white transition-all flex items-center justify-between gap-2 shadow-2xs">
                         <div class="flex items-center gap-3 min-w-0">
                             <div class="w-10 h-10 rounded-xl bg-[#31261D] text-[#FFBF3F] border border-[#FFBF3F]/30 flex items-center justify-center font-black text-xs shrink-0 shadow-2xs">
-                                ${getInitials(member.name)}
+                                ${escapeHtml(getInitials(member.name))}
                             </div>
                             <div class="min-w-0">
                                 <h5 class="font-bold text-[#31261D] text-xs truncate">${escapeHtml(member.name)}</h5>
@@ -2320,11 +2493,11 @@
                         </div>
 
                         <div class="flex items-center gap-1.5 shrink-0">
-                            <button onclick="closeQuickMailPickerModal(); openWhatsAppMember('${escapeHtml(member.name)}')" class="px-3 py-2 bg-[#1E340C] hover:bg-[#2C4A14] text-white text-xs font-bold rounded-xl shadow-md shadow-[#1E340C]/20 border border-[#FFBF3F]/20 flex items-center gap-1.5 transition-all cursor-pointer">
+                            <button data-action="quick-whatsapp-member" data-value="${escapeHtml(member.name)}" class="px-3 py-2 bg-[#1E340C] hover:bg-[#2C4A14] text-white text-xs font-bold rounded-xl shadow-md shadow-[#1E340C]/20 border border-[#FFBF3F]/20 flex items-center gap-1.5 transition-all cursor-pointer">
                                 <i class="fa-brands fa-whatsapp text-sm text-[#FFBF3F]"></i>
                                 <span>WhatsApp</span>
                             </button>
-                            <button onclick="closeQuickMailPickerModal(); openEmailModal('${escapeHtml(member.name)}')" class="px-3 py-2 bg-[#A6192E] hover:bg-[#8C1224] text-white text-xs font-bold rounded-xl shadow-md shadow-[#A6192E]/20 border border-[#FFBF3F]/30 flex items-center gap-1.5 transition-all cursor-pointer">
+                            <button data-action="quick-email-member" data-value="${escapeHtml(member.name)}" class="px-3 py-2 bg-[#A6192E] hover:bg-[#8C1224] text-white text-xs font-bold rounded-xl shadow-md shadow-[#A6192E]/20 border border-[#FFBF3F]/30 flex items-center gap-1.5 transition-all cursor-pointer">
                                 <i class="fa-solid fa-envelope text-[10px] text-[#FFBF3F]"></i>
                                 <span>Gmail</span>
                             </button>
@@ -2350,7 +2523,7 @@
 
         function openEmailModal(personName) {
             currentEmailPersonName = personName;
-            const member = team.find(m => m.name.toLowerCase().trim() === personName.toLowerCase().trim()) || {
+            const member = team.find(m => trLower(m.name) === trLower(personName)) || {
                 name: personName,
                 email: ""
             };
@@ -2361,8 +2534,12 @@
 
             const now = new Date();
             now.setHours(0,0,0,0);
-            const pTasks = tasks.filter(t => t.owner.toLowerCase().trim() === personName.toLowerCase().trim());
-            const delayedCount = pTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now).length;
+            const pTasks = tasks.filter(t => trLower(t.owner) === trLower(personName));
+            const delayedCount = pTasks.filter(t => {
+                if (t.status === 'Tamamlandı') return false;
+                const d = parseLocalDate(t.dueDate);
+                return d && d < now;
+            }).length;
             const openCount = pTasks.filter(t => t.status !== 'Tamamlandı').length;
             const completedCount = pTasks.filter(t => t.status === 'Tamamlandı').length;
 
@@ -2398,9 +2575,13 @@
 
             const now = new Date();
             now.setHours(0,0,0,0);
-            const pTasks = tasks.filter(t => t.owner.toLowerCase().trim() === personName.toLowerCase().trim());
+            const pTasks = tasks.filter(t => trLower(t.owner) === trLower(personName));
 
-            const delayedTasks = pTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now);
+            const delayedTasks = pTasks.filter(t => {
+                if (t.status === 'Tamamlandı') return false;
+                const d = parseLocalDate(t.dueDate);
+                return d && d < now;
+            });
             const openTasks = pTasks.filter(t => t.status !== 'Tamamlandı');
             const completedTasks = pTasks.filter(t => t.status === 'Tamamlandı');
 
@@ -2461,9 +2642,15 @@
 
         function copyEmailText() {
             const body = document.getElementById('emailBodyPreview').value;
-            navigator.clipboard.writeText(body).then(() => {
-                alert("Mail metni panoya kopyalandı! WhatsApp veya mailinize yapıştırabilirsiniz.");
-            });
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(body).then(() => {
+                    alert("Mail metni panoya kopyalandı! WhatsApp veya mailinize yapıştırabilirsiniz.");
+                }).catch(() => {
+                    prompt("Mail metnini kopyalayın:", body);
+                });
+            } else {
+                prompt("Mail metnini kopyalayın:", body);
+            }
         }
 
         function openInGmail(to, subject, body) {
@@ -2523,12 +2710,13 @@
             if (!task) return;
 
             const ownerName = task.owner ? task.owner.trim() : '';
-            const member = team.find(m => m.name.toLowerCase().trim() === ownerName.toLowerCase().trim());
+            const member = team.find(m => trLower(m.name) === trLower(ownerName));
             const phone = member ? formatWhatsAppPhone(member.phone) : '';
 
             const now = new Date();
             now.setHours(0,0,0,0);
-            const isOverdue = task.status !== 'Tamamlandı' && new Date(task.dueDate) < now;
+            const parsedDue = parseLocalDate(task.dueDate);
+            const isOverdue = task.status !== 'Tamamlandı' && parsedDue && parsedDue < now;
 
             let msg = `🥜 *CAN ÇEREZ (1978 | Adıyla Tadıyla Can'dan)*\n`;
             msg += `🏢 _CAN ÇEREZ (1978)_\n`;
@@ -2543,7 +2731,7 @@
             msg += `⏳ *Mevcut Durum:* ${task.status}\n`;
             msg += `📝 *Aksiyon:* ${task.action || '-'}\n\n`;
             msg += `Görev durumunuzu Personel Paneli üzerinden güncelleyebilirsiniz:\n`;
-            const personnelUrl = window.location.href.split('?')[0].replace(/yonetici\.html|index\.html|$/, 'personel.html');
+            const personnelUrl = new URL('personel.html', window.location.href).href;
             msg += `${personnelUrl}\n\n`;
             msg += `İyi çalışmalar dileriz.`;
 
@@ -2551,14 +2739,18 @@
         }
 
         function openWhatsAppMember(ownerName) {
-            const member = team.find(m => m.name.toLowerCase().trim() === ownerName.toLowerCase().trim());
+            const member = team.find(m => trLower(m.name) === trLower(ownerName));
             const phone = member ? formatWhatsAppPhone(member.phone) : '';
 
             const now = new Date();
             now.setHours(0,0,0,0);
-            const pTasks = tasks.filter(t => t.owner.toLowerCase().trim() === ownerName.toLowerCase().trim());
+            const pTasks = tasks.filter(t => trLower(t.owner) === trLower(ownerName));
             const openTasks = pTasks.filter(t => t.status !== 'Tamamlandı');
-            const delayedTasks = pTasks.filter(t => t.status !== 'Tamamlandı' && new Date(t.dueDate) < now);
+            const delayedTasks = pTasks.filter(t => {
+                if (t.status === 'Tamamlandı') return false;
+                const d = parseLocalDate(t.dueDate);
+                return d && d < now;
+            });
             const completedTasks = pTasks.filter(t => t.status === 'Tamamlandı');
 
             let msg = `🥜 *CAN ÇEREZ (1978 | Adıyla Tadıyla Can'dan)*\n`;
@@ -2590,7 +2782,7 @@
             }
 
             msg += `Görevlerinizi güncel tutmak için Personel Paneli:\n`;
-            const personnelUrl = window.location.href.split('?')[0].replace(/yonetici\.html|index\.html|$/, 'personel.html');
+            const personnelUrl = new URL('personel.html', window.location.href).href;
             msg += `${personnelUrl}\n\n`;
             msg += `İyi çalışmalar dileriz.`;
 
@@ -2598,7 +2790,7 @@
         }
 
         function sendWhatsAppFromModal() {
-            const member = team.find(m => m.name.toLowerCase().trim() === currentEmailPersonName.toLowerCase().trim());
+            const member = team.find(m => trLower(m.name) === trLower(currentEmailPersonName));
             const phone = member ? formatWhatsAppPhone(member.phone) : '';
             const previewText = document.getElementById('emailBodyPreview').value;
             sendWhatsAppMessage(phone, previewText, currentEmailPersonName);
@@ -2630,7 +2822,10 @@
             });
 
             const ownerNames = Object.keys(ownersMap);
-            const totalDelayed = uncompletedTasks.filter(t => new Date(t.dueDate) < now).length;
+            const totalDelayed = uncompletedTasks.filter(t => {
+                const d = parseLocalDate(t.dueDate);
+                return d && d < now;
+            }).length;
             const totalOpen = uncompletedTasks.length;
 
             document.getElementById('bulkModalPersonCount').innerText = `${ownerNames.length} Kişi`;
@@ -2640,7 +2835,7 @@
             // Alıcı e-postalarını topla
             const emailList = [];
             ownerNames.forEach(name => {
-                const member = team.find(m => m.name.toLowerCase().trim() === name.toLowerCase().trim());
+                const member = team.find(m => trLower(m.name) === trLower(name));
                 if (member && member.email) {
                     emailList.push(member.email.trim());
                 }
@@ -2656,13 +2851,17 @@
 
             ownerNames.forEach((name, idx) => {
                 const pTasks = ownersMap[name];
-                const pDelayed = pTasks.filter(t => new Date(t.dueDate) < now).length;
-                const member = team.find(m => m.name.toLowerCase().trim() === name.toLowerCase().trim());
+                const pDelayed = pTasks.filter(t => {
+                    const d = parseLocalDate(t.dueDate);
+                    return d && d < now;
+                }).length;
+                const member = team.find(m => trLower(m.name) === trLower(name));
                 const role = member ? ` (${member.title})` : '';
 
-                body += `📌 ${name.toUpperCase()}${role} - [${pTasks.length} Görev / ${pDelayed} Gecikme]:\n`;
+                body += `📌 ${trUpper(name)}${role} - [${pTasks.length} Görev / ${pDelayed} Gecikme]:\n`;
                 pTasks.forEach((t, i) => {
-                    const isDel = new Date(t.dueDate) < now;
+                    const d = parseLocalDate(t.dueDate);
+                    const isDel = d && d < now;
                     body += `   ${i + 1}. ${isDel ? '⚠️ [GECİKTİ] ' : '⏳ [' + t.status + '] '}${t.title}\n`;
                     body += `      • Birim: ${t.department}\n`;
                     body += `      • Hedef Termin: ${formatTurkishDate(t.dueDate)}\n`;
@@ -2694,9 +2893,15 @@
 
         function copyBulkEmailText() {
             const text = document.getElementById('bulkBodyPreview').value;
-            navigator.clipboard.writeText(text).then(() => {
-                alert("Toplu hatırlatma metni kopyalandı! WhatsApp grubuna veya mailinize yapıştırabilirsiniz.");
-            });
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => {
+                    alert("Toplu hatırlatma metni kopyalandı! WhatsApp grubuna veya mailinize yapıştırabilirsiniz.");
+                }).catch(() => {
+                    prompt("Toplu hatırlatma metnini kopyalayın:", text);
+                });
+            } else {
+                prompt("Toplu hatırlatma metnini kopyalayın:", text);
+            }
         }
 
         function sendBulkMailClient() {
@@ -2741,12 +2946,12 @@
             }
 
             container.innerHTML = team.map((member, idx) => {
-                const memberTaskCount = tasks.filter(t => t.owner.toLowerCase().trim() === member.name.toLowerCase().trim()).length;
+                const memberTaskCount = tasks.filter(t => trLower(t.owner) === trLower(member.name)).length;
                 return `
                     <div class="bg-white p-3.5 rounded-2xl border border-[#E8DFC8] shadow-2xs hover:shadow-sm transition-shadow flex items-start justify-between gap-2">
                         <div class="flex items-start gap-2.5 min-w-0">
                             <div class="w-9 h-9 rounded-xl bg-[#31261D] text-[#FFBF3F] border border-[#FFBF3F]/30 flex items-center justify-center font-black text-xs shrink-0 shadow-2xs">
-                                ${getInitials(member.name)}
+                                ${escapeHtml(getInitials(member.name))}
                             </div>
                             <div class="min-w-0">
                                 <h5 class="font-bold text-[#31261D] text-xs truncate">${escapeHtml(member.name)}</h5>
@@ -2768,8 +2973,8 @@
                                 <i class="fa-solid fa-rotate-left text-[9px] text-[#A6192E]"></i> Şifre Değiştir
                             </button>
                             <div class="flex items-center gap-1 mt-1">
-                                <button onclick="openWhatsAppMember('${escapeHtml(member.name)}')" title="WhatsApp Mesajı Gönder" class="p-1 text-[#5C4A3C] hover:text-[#1E340C] rounded-lg cursor-pointer"><i class="fa-brands fa-whatsapp text-sm"></i></button>
-                                <button onclick="openEmailModal('${escapeHtml(member.name)}')" title="Mail Gönder" class="p-1 text-[#5C4A3C] hover:text-[#A6192E] rounded-lg cursor-pointer"><i class="fa-solid fa-envelope text-[11px]"></i></button>
+                                <button data-action="open-whatsapp-member" data-value="${escapeHtml(member.name)}" title="WhatsApp Mesajı Gönder" class="p-1 text-[#5C4A3C] hover:text-[#1E340C] rounded-lg cursor-pointer"><i class="fa-brands fa-whatsapp text-sm"></i></button>
+                                <button data-action="open-email" data-value="${escapeHtml(member.name)}" title="Mail Gönder" class="p-1 text-[#5C4A3C] hover:text-[#A6192E] rounded-lg cursor-pointer"><i class="fa-solid fa-envelope text-[11px]"></i></button>
                                 <button onclick="editTeamMember(${idx})" class="p-1 text-[#5C4A3C] hover:text-[#824701] rounded-lg cursor-pointer"><i class="fa-solid fa-pen text-[11px]"></i></button>
                                 <button onclick="deleteTeamMember(${idx})" class="p-1 text-[#5C4A3C] hover:text-[#A6192E] rounded-lg cursor-pointer"><i class="fa-regular fa-trash-can text-[11px]"></i></button>
                             </div>
@@ -2799,28 +3004,35 @@
 
         function handleTeamSubmit(e) {
             e.preventDefault();
-            const editIdx = parseInt(document.getElementById('editPersonIndex').value);
+            const editIdx = parseInt(document.getElementById('editPersonIndex').value, 10);
             const newName = document.getElementById('personName').value.trim();
-            const oldName = (editIdx >= 0 && team[editIdx]) ? team[editIdx].name : null;
+            const existingMember = (editIdx >= 0 && team[editIdx]) ? team[editIdx] : null;
+            const oldName = existingMember ? existingMember.name : null;
 
             // Silinenler listesinde bu isim varsa kaldır
-            let deletedNames = getDeletedMemberNames().filter(n => n !== newName.toLowerCase().trim());
+            let deletedNames = getDeletedMemberNames().filter(n => trLower(n) !== trLower(newName));
             localStorage.setItem('task_deleted_member_names', JSON.stringify(deletedNames));
 
+            const titleVal = document.getElementById('personTitle').value.trim();
             const memberData = {
+                ...(existingMember || {}),
+                id: (existingMember && existingMember.id) ? existingMember.id : Date.now(),
                 name: newName,
-                title: document.getElementById('personTitle').value.trim(),
+                title: titleVal,
+                role: (existingMember && existingMember.role) ? existingMember.role : titleVal,
                 phone: document.getElementById('personPhone').value.trim(),
                 email: document.getElementById('personEmail').value.trim(),
                 department: document.getElementById('personDepartment').value.trim(),
-                pin: document.getElementById('personPin').value.trim() || '1978'
+                pin: document.getElementById('personPin').value.trim() || '1978',
+                status: (existingMember && existingMember.status) ? existingMember.status : 'aktif'
             };
 
-            if (editIdx >= 0) {
+            if (editIdx >= 0 && existingMember) {
                 if (oldName && oldName !== newName) {
                     tasks.forEach(t => {
-                        if (t.owner && t.owner.toLowerCase().trim() === oldName.toLowerCase().trim()) {
+                        if (t.owner && trLower(t.owner) === trLower(oldName)) {
                             t.owner = newName;
+                            t.assignee = newName;
                         }
                     });
                 }
@@ -2838,6 +3050,7 @@
 
         function editTeamMember(idx) {
             const m = team[idx];
+            if (!m) return;
             document.getElementById('editPersonIndex').value = idx;
             document.getElementById('personName').value = m.name;
             document.getElementById('personTitle').value = m.title;
@@ -2846,7 +3059,7 @@
             document.getElementById('personDepartment').value = m.department || '';
             document.getElementById('personPin').value = m.pin || '1978';
 
-            document.getElementById('teamFormTitle').innerHTML = '<i class="fa-solid fa-pen text-[#A6192E]"></i> Kişi Bilgilerini Güncelle: ' + m.name;
+            document.getElementById('teamFormTitle').innerHTML = '<i class="fa-solid fa-pen text-[#A6192E]"></i> Kişi Bilgilerini Güncelle: ' + escapeHtml(m.name);
             document.getElementById('cancelTeamEditBtn').classList.remove('hidden');
         }
 
@@ -2863,9 +3076,13 @@
             if (!memberToDelete) return;
             if (confirm(`${memberToDelete.name} kişisini rehberden silmek istediğinize emin misiniz?`)) {
                 const deletedNames = getDeletedMemberNames();
-                if (memberToDelete.name && !deletedNames.includes(memberToDelete.name.toLowerCase().trim())) {
-                    deletedNames.push(memberToDelete.name.toLowerCase().trim());
+                const lowerName = trLower(memberToDelete.name);
+                if (lowerName && !deletedNames.map(trLower).includes(lowerName)) {
+                    deletedNames.push(lowerName);
                     localStorage.setItem('task_deleted_member_names', JSON.stringify(deletedNames));
+                }
+                if (memberToDelete.id !== undefined && memberToDelete.id !== null) {
+                    addDeletedMemberId(memberToDelete.id);
                 }
                 team.splice(idx, 1);
                 saveData();
@@ -2882,18 +3099,18 @@
             const autoBadge = document.getElementById('autoDeptBadge');
             if (!ownerInput || !deptSelect) return;
 
-            const ownerName = ownerInput.value.trim().toLowerCase();
+            const ownerName = trLower(ownerInput.value);
             if (!ownerName) {
                 if (autoBadge) autoBadge.classList.add('hidden');
                 return;
             }
 
-            const member = team.find(m => m && m.name && m.name.toLowerCase().trim() === ownerName);
+            const member = team.find(m => m && m.name && trLower(m.name) === ownerName);
             if (member && member.department && member.department.trim()) {
                 const dept = member.department.trim();
                 let exists = false;
                 for (let i = 0; i < deptSelect.options.length; i++) {
-                    if (deptSelect.options[i].value.toLowerCase() === dept.toLowerCase()) {
+                    if (trLower(deptSelect.options[i].value) === trLower(dept)) {
                         deptSelect.selectedIndex = i;
                         exists = true;
                         break;
@@ -2927,15 +3144,15 @@
                 const newDept = prompt("Eklemek istediğiniz yeni birim adını yazınız:");
                 if (newDept && newDept.trim()) {
                     const trimmed = newDept.trim();
-                    if (!Array.isArray(window.departments)) window.departments = [...DEFAULT_DEPARTMENTS];
-                    if (!window.departments.some(d => d.toLowerCase() === trimmed.toLowerCase())) {
-                        window.departments.push(trimmed);
+                    if (!Array.isArray(departments)) departments = [...DEFAULT_DEPARTMENTS];
+                    if (!departments.some(d => trLower(d) === trLower(trimmed))) {
+                        departments.push(trimmed);
                         saveDepartments();
                         refreshBranchAndDepartmentSelects();
                     }
                     selectEl.value = trimmed;
                 } else {
-                    selectEl.value = (window.departments && window.departments[0]) || 'Üretim';
+                    selectEl.value = (departments && departments[0]) || 'Üretim';
                 }
             }
         }
@@ -2946,9 +3163,9 @@
             const branchFilter = document.getElementById('branchFilter');
             if (branchFilter) {
                 const curVal = branchFilter.value || 'ALL';
-                const allBranchesList = Array.from(new Set([...(window.branches || DEFAULT_BRANCHES)]));
-                if (Array.isArray(window.tasks)) {
-                    window.tasks.forEach(t => {
+                const allBranchesList = Array.from(new Set([...(branches || DEFAULT_BRANCHES)]));
+                if (Array.isArray(tasks)) {
+                    tasks.forEach(t => {
                         if (t.branch && !allBranchesList.includes(t.branch)) {
                             allBranchesList.push(t.branch);
                         }
@@ -2966,7 +3183,7 @@
             const taskBranch = document.getElementById('taskBranch');
             if (taskBranch) {
                 const curVal = taskBranch.value;
-                const bList = window.branches || DEFAULT_BRANCHES;
+                const bList = branches || DEFAULT_BRANCHES;
                 let html = '';
                 bList.forEach(b => {
                     html += `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`;
@@ -2984,7 +3201,7 @@
             const taskDept = document.getElementById('taskDepartment');
             if (taskDept) {
                 const curVal = taskDept.value;
-                const dList = window.departments || DEFAULT_DEPARTMENTS;
+                const dList = departments || DEFAULT_DEPARTMENTS;
                 let html = '';
                 dList.forEach(d => {
                     html += `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`;
@@ -3002,7 +3219,7 @@
             const qrSelect = document.getElementById('branchQrSelect');
             if (qrSelect) {
                 const curVal = qrSelect.value;
-                const bList = window.branches || DEFAULT_BRANCHES;
+                const bList = branches || DEFAULT_BRANCHES;
                 let html = '';
                 bList.forEach(b => {
                     html += `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`;
@@ -3018,7 +3235,7 @@
             // 5. Team Modal Department Datalist
             const deptDl = document.getElementById('deptDatalist');
             if (deptDl) {
-                deptDl.innerHTML = (window.departments || DEFAULT_DEPARTMENTS).map(d => `<option value="${escapeHtml(d)}">`).join('');
+                deptDl.innerHTML = (departments || DEFAULT_DEPARTMENTS).map(d => `<option value="${escapeHtml(d)}">`).join('');
             }
         }
 
@@ -3072,7 +3289,7 @@
             const listEl = document.getElementById('branchItemsList');
             const countEl = document.getElementById('branchTabCount');
             if (!listEl) return;
-            const branchList = window.branches || DEFAULT_BRANCHES;
+            const branchList = branches || DEFAULT_BRANCHES;
             if (countEl) countEl.innerText = branchList.length;
 
             if (branchList.length === 0) {
@@ -3081,7 +3298,7 @@
             }
 
             listEl.innerHTML = branchList.map((bName, idx) => {
-                const taskCount = (window.tasks || []).filter(t => (t.branch || 'Merkez / Genel') === bName).length;
+                const taskCount = (tasks || []).filter(t => (t.branch || 'Merkez / Genel') === bName).length;
                 const isDefault = bName === 'Merkez / Genel';
                 return `
                     <div class="px-4 py-3 flex items-center justify-between hover:bg-[#FAF7F2] transition-colors group">
@@ -3100,10 +3317,10 @@
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5">
-                            <button type="button" onclick="editBranchName('${escapeHtml(bName)}')" title="Şube Adını Düzenle" class="px-2.5 py-1 bg-white hover:bg-[#FAF2E6] text-[#31261D] border border-[#E8DFC8] rounded-lg text-[11px] font-bold transition-all cursor-pointer">
+                            <button type="button" data-action="edit-branch" data-value="${escapeHtml(bName)}" title="Şube Adını Düzenle" class="px-2.5 py-1 bg-white hover:bg-[#FAF2E6] text-[#31261D] border border-[#E8DFC8] rounded-lg text-[11px] font-bold transition-all cursor-pointer">
                                 <i class="fa-solid fa-pen-to-square text-[#A6192E] mr-1"></i>Düzenle
                             </button>
-                            <button type="button" onclick="deleteBranchItem('${escapeHtml(bName)}')" title="Şubeyi Kaldır" class="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-all cursor-pointer">
+                            <button type="button" data-action="delete-branch" data-value="${escapeHtml(bName)}" title="Şubeyi Kaldır" class="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-all cursor-pointer">
                                 <i class="fa-solid fa-trash mr-1"></i>Sil
                             </button>
                         </div>
@@ -3116,7 +3333,7 @@
             const listEl = document.getElementById('deptItemsList');
             const countEl = document.getElementById('deptTabCount');
             if (!listEl) return;
-            const deptList = window.departments || DEFAULT_DEPARTMENTS;
+            const deptList = departments || DEFAULT_DEPARTMENTS;
             if (countEl) countEl.innerText = deptList.length;
 
             if (deptList.length === 0) {
@@ -3125,8 +3342,8 @@
             }
 
             listEl.innerHTML = deptList.map((dName, idx) => {
-                const taskCount = (window.tasks || []).filter(t => (t.department || '') === dName).length;
-                const memberCount = (window.team || []).filter(m => (m.department || '') === dName).length;
+                const taskCount = (tasks || []).filter(t => (t.department || '') === dName).length;
+                const memberCount = (team || []).filter(m => (m.department || '') === dName).length;
                 return `
                     <div class="px-4 py-3 flex items-center justify-between hover:bg-[#FAF7F2] transition-colors group">
                         <div class="flex items-center gap-3">
@@ -3145,10 +3362,10 @@
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5">
-                            <button type="button" onclick="editDeptName('${escapeHtml(dName)}')" title="Birim Adını Düzenle" class="px-2.5 py-1 bg-white hover:bg-[#FAF2E6] text-[#31261D] border border-[#E8DFC8] rounded-lg text-[11px] font-bold transition-all cursor-pointer">
+                            <button type="button" data-action="edit-dept" data-value="${escapeHtml(dName)}" title="Birim Adını Düzenle" class="px-2.5 py-1 bg-white hover:bg-[#FAF2E6] text-[#31261D] border border-[#E8DFC8] rounded-lg text-[11px] font-bold transition-all cursor-pointer">
                                 <i class="fa-solid fa-pen-to-square text-[#A6192E] mr-1"></i>Düzenle
                             </button>
-                            <button type="button" onclick="deleteDeptItem('${escapeHtml(dName)}')" title="Birimi Kaldır" class="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-all cursor-pointer">
+                            <button type="button" data-action="delete-dept" data-value="${escapeHtml(dName)}" title="Birimi Kaldır" class="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold transition-all cursor-pointer">
                                 <i class="fa-solid fa-trash mr-1"></i>Sil
                             </button>
                         </div>
@@ -3164,15 +3381,15 @@
             const name = input.value.trim();
             if (!name) return;
 
-            if (!Array.isArray(window.branches)) window.branches = [...DEFAULT_BRANCHES];
+            if (!Array.isArray(branches)) branches = [...DEFAULT_BRANCHES];
 
-            const exists = window.branches.some(b => b.toLowerCase() === name.toLowerCase());
+            const exists = branches.some(b => trLower(b) === trLower(name));
             if (exists) {
                 alert(`"${name}" şubesi zaten listede mevcut.`);
                 return;
             }
 
-            window.branches.push(name);
+            branches.push(name);
             saveBranches();
             input.value = '';
             renderBranchModalList();
@@ -3185,20 +3402,20 @@
             if (!newName || !newName.trim() || newName.trim() === oldName) return;
 
             const trimmed = newName.trim();
-            const exists = window.branches.some(b => b.toLowerCase() === trimmed.toLowerCase() && b !== oldName);
+            const exists = branches.some(b => trLower(b) === trLower(trimmed) && b !== oldName);
             if (exists) {
                 alert(`"${trimmed}" isimli bir şube zaten var.`);
                 return;
             }
 
-            const idx = window.branches.indexOf(oldName);
+            const idx = branches.indexOf(oldName);
             if (idx !== -1) {
-                window.branches[idx] = trimmed;
+                branches[idx] = trimmed;
             }
 
             let updatedTasks = 0;
-            if (Array.isArray(window.tasks)) {
-                window.tasks.forEach(t => {
+            if (Array.isArray(tasks)) {
+                tasks.forEach(t => {
                     if ((t.branch || 'Merkez / Genel') === oldName) {
                         t.branch = trimmed;
                         updatedTasks++;
@@ -3207,7 +3424,7 @@
             }
 
             if (updatedTasks > 0) {
-                localStorage.setItem('task_items', JSON.stringify(window.tasks));
+                localStorage.setItem('task_items', JSON.stringify(tasks));
             }
 
             saveBranches();
@@ -3218,13 +3435,13 @@
         }
 
         function deleteBranchItem(name) {
-            if (!window.branches) return;
-            if (window.branches.length <= 1) {
+            if (!branches) return;
+            if (branches.length <= 1) {
                 alert("En az bir şube bulunmalıdır.");
                 return;
             }
 
-            const linkedTasksCount = (window.tasks || []).filter(t => (t.branch || 'Merkez / Genel') === name).length;
+            const linkedTasksCount = (tasks || []).filter(t => (t.branch || 'Merkez / Genel') === name).length;
             let msg = `"${name}" şubesini silmek istediğinize emin misiniz?`;
             if (linkedTasksCount > 0) {
                 msg = `"${name}" şubesine bağlı ${linkedTasksCount} adet görev bulunmaktadır.\n\nŞube listeden kaldırılacaktır ancak mevcut görev kayıtları bozulmayacak ve geçmiş raporlarda görünmeye devam edecektir.\n\nOnaylıyor musunuz?`;
@@ -3232,7 +3449,7 @@
 
             if (!confirm(msg)) return;
 
-            window.branches = window.branches.filter(b => b !== name);
+            branches = branches.filter(b => b !== name);
             saveBranches();
             renderBranchModalList();
             refreshBranchAndDepartmentSelects();
@@ -3246,15 +3463,15 @@
             const name = input.value.trim();
             if (!name) return;
 
-            if (!Array.isArray(window.departments)) window.departments = [...DEFAULT_DEPARTMENTS];
+            if (!Array.isArray(departments)) departments = [...DEFAULT_DEPARTMENTS];
 
-            const exists = window.departments.some(d => d.toLowerCase() === name.toLowerCase());
+            const exists = departments.some(d => trLower(d) === trLower(name));
             if (exists) {
                 alert(`"${name}" birimi zaten listede mevcut.`);
                 return;
             }
 
-            window.departments.push(name);
+            departments.push(name);
             saveDepartments();
             input.value = '';
             renderDeptModalList();
@@ -3266,29 +3483,30 @@
             if (!newName || !newName.trim() || newName.trim() === oldName) return;
 
             const trimmed = newName.trim();
-            const exists = window.departments.some(d => d.toLowerCase() === trimmed.toLowerCase() && d !== oldName);
+            const exists = departments.some(d => trLower(d) === trLower(trimmed) && d !== oldName);
             if (exists) {
                 alert(`"${trimmed}" isimli bir birim zaten var.`);
                 return;
             }
 
-            const idx = window.departments.indexOf(oldName);
+            const idx = departments.indexOf(oldName);
             if (idx !== -1) {
-                window.departments[idx] = trimmed;
+                departments[idx] = trimmed;
             }
 
             let updatedTasks = 0;
-            if (Array.isArray(window.tasks)) {
-                window.tasks.forEach(t => {
+            if (Array.isArray(tasks)) {
+                tasks.forEach(t => {
                     if ((t.department || '') === oldName) {
                         t.department = trimmed;
+                        t.category = trimmed;
                         updatedTasks++;
                     }
                 });
             }
 
             if (updatedTasks > 0) {
-                localStorage.setItem('task_items', JSON.stringify(window.tasks));
+                localStorage.setItem('task_items', JSON.stringify(tasks));
             }
 
             saveDepartments();
@@ -3298,13 +3516,13 @@
         }
 
         function deleteDeptItem(name) {
-            if (!window.departments) return;
-            if (window.departments.length <= 1) {
+            if (!departments) return;
+            if (departments.length <= 1) {
                 alert("En az bir birim bulunmalıdır.");
                 return;
             }
 
-            const linkedTasksCount = (window.tasks || []).filter(t => (t.department || '') === name).length;
+            const linkedTasksCount = (tasks || []).filter(t => (t.department || '') === name).length;
             let msg = `"${name}" birimini silmek istediğinize emin misiniz?`;
             if (linkedTasksCount > 0) {
                 msg = `"${name}" birimine bağlı ${linkedTasksCount} adet görev bulunmaktadır.\n\nBirim listeden kaldırılacaktır ancak mevcut görevlerin kayıtları bozulmayacaktır.\n\nOnaylıyor musunuz?`;
@@ -3312,19 +3530,23 @@
 
             if (!confirm(msg)) return;
 
-            window.departments = window.departments.filter(d => d !== name);
+            departments = departments.filter(d => d !== name);
             saveDepartments();
             renderDeptModalList();
             refreshBranchAndDepartmentSelects();
         }
 
         function saveBranches() {
-            localStorage.setItem('task_branches', JSON.stringify(window.branches));
+            setLocalActionTimestamp();
+            syncWindowState();
+            localStorage.setItem('task_branches', JSON.stringify(branches));
             pushDataToServer();
         }
 
         function saveDepartments() {
-            localStorage.setItem('task_departments', JSON.stringify(window.departments));
+            setLocalActionTimestamp();
+            syncWindowState();
+            localStorage.setItem('task_departments', JSON.stringify(departments));
             pushDataToServer();
         }
 
@@ -3334,16 +3556,16 @@
                 const newBranch = prompt("Eklemek istediğiniz yeni şube / lokasyon adını yazınız:");
                 if (newBranch && newBranch.trim()) {
                     const trimmed = newBranch.trim();
-                    if (!Array.isArray(window.branches)) window.branches = [...DEFAULT_BRANCHES];
-                    if (!window.branches.some(b => b.toLowerCase() === trimmed.toLowerCase())) {
-                        window.branches.push(trimmed);
+                    if (!Array.isArray(branches)) branches = [...DEFAULT_BRANCHES];
+                    if (!branches.some(b => trLower(b) === trLower(trimmed))) {
+                        branches.push(trimmed);
                         saveBranches();
                         refreshBranchAndDepartmentSelects();
                         calculateAndRenderBranchLeague();
                     }
                     selectEl.value = trimmed;
                 } else {
-                    selectEl.value = (window.branches && window.branches[0]) || 'Bornova - Özkanlar';
+                    selectEl.value = (branches && branches[0]) || 'Bornova - Özkanlar';
                 }
             }
         }
@@ -3365,7 +3587,7 @@
 
             const d = new Date();
             d.setDate(d.getDate() + 7);
-            document.getElementById('taskDueDate').value = d.toISOString().split('T')[0];
+            document.getElementById('taskDueDate').value = formatLocalIsoDate(d);
             const chk = document.getElementById('taskSendEmailNotification');
             if (chk) chk.checked = true;
             
@@ -3414,13 +3636,36 @@
             document.getElementById('taskDueDate').value = task.dueDate;
             document.getElementById('taskStatus').value = task.status;
             document.getElementById('taskPriority').value = task.priority || 'Normal';
-            document.getElementById('taskBranch').value = task.branch || 'Merkez / Genel';
+            const branchSelect = document.getElementById('taskBranch');
+            const targetBranch = task.branch || 'Merkez / Genel';
+            if (branchSelect) {
+                let branchExists = false;
+                for (let i = 0; i < branchSelect.options.length; i++) {
+                    if (branchSelect.options[i].value === targetBranch) {
+                        branchSelect.selectedIndex = i;
+                        branchExists = true;
+                        break;
+                    }
+                }
+                if (!branchExists && targetBranch) {
+                    const opt = document.createElement('option');
+                    opt.value = targetBranch;
+                    opt.textContent = targetBranch;
+                    const newOpt = branchSelect.querySelector('option[value="__NEW_BRANCH__"]');
+                    if (newOpt) {
+                        branchSelect.insertBefore(opt, newOpt);
+                    } else {
+                        branchSelect.appendChild(opt);
+                    }
+                    branchSelect.value = targetBranch;
+                }
+            }
             document.getElementById('taskRecurrence').value = task.recurrence || 'none';
 
             const chk = document.getElementById('taskSendEmailNotification');
             if (chk) chk.checked = false; // Düzenleme yaparken varsayılan kapalı
 
-            document.getElementById('modalTitle').innerHTML = '<i class="fa-solid fa-pen-to-square text-[#FFBF3F]"></i> Görevi Düzenle #' + task.id;
+            document.getElementById('modalTitle').innerHTML = '<i class="fa-solid fa-pen-to-square text-[#FFBF3F]"></i> Görevi Düzenle #' + escapeHtml(task.id);
             const tm = document.getElementById('taskModal');
             if (tm) {
                 tm.style.setProperty('display', 'flex', 'important');
@@ -3458,14 +3703,18 @@
                 taskData.completedAt = new Date().toISOString();
             }
 
-            const exists = team.some(m => m.name.toLowerCase().trim() === ownerName.toLowerCase());
+            const exists = team.some(m => trLower(m.name) === trLower(ownerName));
             if (!exists && ownerName) {
                 team.push({
+                    id: Date.now(),
                     name: ownerName,
                     title: "Ekip Üyesi",
+                    role: "Ekip Üyesi",
                     phone: "05xx xxx xx xx",
                     email: "",
-                    department: taskData.department
+                    department: taskData.department,
+                    pin: "1978",
+                    status: "aktif"
                 });
                 updateTeamDatalist();
             }
@@ -3473,17 +3722,25 @@
             if (editId) {
                 const index = tasks.findIndex(t => String(t.id) === String(editId));
                 if (index !== -1) {
+                    const prevStatus = tasks[index].status;
                     if (taskData.status === 'Tamamlandı' && !tasks[index].completedAt) {
                         taskData.completedAt = new Date().toISOString();
                     } else if (taskData.status !== 'Tamamlandı') {
                         delete taskData.completedAt;
                         delete tasks[index].completedAt;
                     }
-                    tasks[index] = { ...tasks[index], ...taskData };
+                    tasks[index] = { ...tasks[index], ...taskData, assignee: ownerName, category: taskData.department, desc: taskData.action, deadline: taskData.dueDate };
+                    if (prevStatus !== 'Tamamlandı' && taskData.status === 'Tamamlandı' && tasks[index].recurrence && tasks[index].recurrence !== 'none') {
+                        delete tasks[index].completedAt;
+                        const isRec = handleTaskRecurrenceOnComplete(tasks[index], 'Yönetici');
+                        if (isRec) {
+                            alert(`🎉 Rutin Görev Başarıyla Tamamlandı!\n\nBir sonraki döneme ait yeni termin tarihi (${formatTurkishDate(tasks[index].dueDate)}) olarak güncellendi ve görev aktif tutuldu.`);
+                        }
+                    }
                 }
             } else {
                 const newId = tasks.length > 0 ? Math.max(...tasks.map(t => Number(t.id) || 0)) + 1 : 1;
-                tasks.push({ id: newId, comments: [], ...taskData });
+                tasks.push(normalizeTask({ id: newId, comments: [], ...taskData }));
             }
 
             saveData();
@@ -3498,7 +3755,7 @@
         }
 
         function sendNewTaskAssignmentEmail(ownerName, task) {
-            const member = team.find(m => m.name.toLowerCase().trim() === ownerName.toLowerCase().trim());
+            const member = team.find(m => trLower(m.name) === trLower(ownerName));
             const recipientEmail = (member && member.email) ? member.email.trim() : '';
 
             const subject = `[Yeni Görev Atandı] ${task.title} - ${task.department}`;
@@ -3550,10 +3807,8 @@
                 const taskId = String(id);
                 addDeletedTaskId(taskId);
                 tasks = tasks.filter(t => String(t.id) !== taskId);
-                setLocalActionTimestamp();
                 saveData();
                 renderApp();
-                await pushDataToServer();
             }
         }
 
@@ -3570,7 +3825,7 @@
             document.getElementById('commentModalTaskSub').innerHTML = `
                 <span>📍 ${escapeHtml(task.branch || 'Merkez / Genel')}</span> • 
                 <span>👤 ${escapeHtml(task.owner)}</span> • 
-                <span class="font-bold">${task.status}</span>
+                <span class="font-bold">${escapeHtml(task.status)}</span>
             `;
 
             renderTaskCommentsList(task);
@@ -3617,7 +3872,7 @@
 
             listEl.innerHTML = comments.map(c => {
                 const isSystem = c.role === 'system';
-                const isAdmin = c.role === 'admin' || (c.author && c.author.toLowerCase().includes('yönetici'));
+                const isAdmin = c.role === 'admin' || (c.author && trLower(c.author).includes('yönetici'));
 
                 if (isSystem) {
                     return `
@@ -3765,6 +4020,8 @@
             const data = {
                 team: team,
                 tasks: tasks,
+                branches: branches,
+                departments: departments,
                 notes: localStorage.getItem('task_management_notes') || '',
                 exportDate: new Date().toISOString()
             };
@@ -3772,7 +4029,7 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Aksiyon_Takip_Raporu_${new Date().toISOString().slice(0,10)}.json`;
+            a.download = `Aksiyon_Takip_Raporu_${formatLocalIsoDate(new Date())}.json`;
             a.click();
             URL.revokeObjectURL(url);
         }
@@ -3780,10 +4037,16 @@
         function exportToExcelCSV() {
             let csv = "\uFEFF"; // Excel Türkçe karakter desteği (UTF-8 BOM)
             csv += "ID;Görev Başlığı;Departman / Birim;Yapılacak Aksiyon;Sorumlu Kişi;Termin Tarihi;Durum;Öncelik\n";
+            const escapeCsv = (str) => {
+                let s = String(str ?? '');
+                if (/^[=+\-@\t\r]/.test(s)) {
+                    s = "'" + s;
+                }
+                return `"${s.replace(/"/g, '""')}"`;
+            };
             tasks.forEach(t => {
-                const escapeCsv = (str) => `"${(str || '').toString().replace(/"/g, '""')}"`;
                 csv += [
-                    t.id,
+                    escapeCsv(t.id),
                     escapeCsv(t.title),
                     escapeCsv(t.department),
                     escapeCsv(t.action),
@@ -3797,7 +4060,7 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Can_Cerez_1978_Gorev_Listesi_${new Date().toISOString().slice(0,10)}.csv`;
+            a.download = `Can_Cerez_1978_Gorev_Listesi_${formatLocalIsoDate(new Date())}.csv`;
             a.click();
             URL.revokeObjectURL(url);
         }
@@ -3810,14 +4073,28 @@
             reader.onload = function(event) {
                 try {
                     const parsed = JSON.parse(event.target.result);
-                    if (parsed.tasks) {
-                        tasks = parsed.tasks;
-                        if (parsed.team) team = parsed.team;
-                        if (parsed.notes) {
-                            localStorage.setItem('task_management_notes', parsed.notes);
-                            document.getElementById('managementNotes').value = parsed.notes;
+                    if (parsed && Array.isArray(parsed.tasks)) {
+                        tasks = normalizeTasks(parsed.tasks);
+                        if (Array.isArray(parsed.team)) team = parsed.team;
+                        if (Array.isArray(parsed.branches) && parsed.branches.length > 0) {
+                            branches = parsed.branches;
+                            localStorage.setItem('task_branches', JSON.stringify(branches));
                         }
+                        if (Array.isArray(parsed.departments) && parsed.departments.length > 0) {
+                            departments = parsed.departments;
+                            localStorage.setItem('task_departments', JSON.stringify(departments));
+                        }
+                        if (typeof parsed.notes === 'string') {
+                            localStorage.setItem('task_management_notes', parsed.notes);
+                            const noteEl = document.getElementById('managementNotes');
+                            if (noteEl) noteEl.value = parsed.notes;
+                        }
+                        localStorage.setItem('task_deleted_ids', '[]');
+                        localStorage.setItem('task_deleted_member_names', '[]');
+                        localStorage.setItem('task_deleted_member_ids', '[]');
+                        syncWindowState();
                         saveData();
+                        refreshBranchAndDepartmentSelects();
                         updateTeamDatalist();
                         renderApp();
                         alert("Yedek başarıyla yüklendi!");
@@ -3827,6 +4104,8 @@
                     }
                 } catch (err) {
                     alert("Hata: " + err.message);
+                } finally {
+                    if (e && e.target) e.target.value = '';
                 }
             };
             reader.readAsText(file);
@@ -3834,17 +4113,42 @@
 
         async function clearAllSystemData() {
             if (confirm("DİKKAT: Sistemdeki tüm görevleri, ekipleri ve notları tamamen silip boş şablon olarak başlatmak istediğinize emin misiniz?")) {
+                const allTaskIds = tasks.map(t => Number(t.id)).filter(Number.isFinite);
+                const allTeamIds = team.map(m => Number(m.id)).filter(Number.isFinite);
+
                 team = [];
                 tasks = [];
+                syncWindowState();
                 localStorage.setItem('task_team_members', '[]');
                 localStorage.setItem('task_items', '[]');
                 localStorage.setItem('task_deleted_ids', '[]');
+                localStorage.setItem('task_deleted_member_names', '[]');
+                localStorage.setItem('task_deleted_member_ids', '[]');
                 localStorage.setItem('cancerez_storage_initialized', 'true');
                 setLocalActionTimestamp();
                 localStorage.setItem('task_management_notes', '');
                 const noteInput = document.getElementById('managementNotes');
                 if (noteInput) noteInput.value = '';
-                saveData();
+
+                if (supabaseClient) {
+                    try {
+                        if (allTaskIds.length > 0) {
+                            const { error: dtErr } = await supabaseClient.from('cancerez_tasks').delete().in('id', allTaskIds);
+                            if (dtErr) console.warn("Supabase clear tasks error:", dtErr);
+                        } else {
+                            await supabaseClient.from('cancerez_tasks').delete().gte('id', 0);
+                        }
+                        if (allTeamIds.length > 0) {
+                            const { error: dmErr } = await supabaseClient.from('cancerez_team').delete().in('id', allTeamIds);
+                            if (dmErr) console.warn("Supabase clear team error:", dmErr);
+                        } else {
+                            await supabaseClient.from('cancerez_team').delete().gte('id', 0);
+                        }
+                    } catch (e) {
+                        console.warn("Supabase clearAllSystemData error:", e);
+                    }
+                }
+
                 updateTeamDatalist();
                 renderApp();
                 closeSettingsModal();
@@ -3855,21 +4159,22 @@
 
         function formatTurkishDate(dateStr) {
             if (!dateStr) return '-';
-            const parts = dateStr.split('-');
+            const parts = String(dateStr).split('-');
             if (parts.length === 3) return `${parts[2]}.${parts[1]}.${parts[0]}`;
-            return dateStr;
+            return String(dateStr);
         }
 
         function getInitials(name) {
             if (!name) return '?';
-            const parts = name.trim().split(' ');
-            if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-            return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+            const parts = String(name).trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 0) return '?';
+            if (parts.length === 1) return trUpper(parts[0].substring(0, 2));
+            return trUpper(parts[0][0] + parts[parts.length - 1][0]);
         }
 
         function escapeHtml(text) {
-            if (!text) return '';
-            return text
+            if (text === null || text === undefined) return '';
+            return String(text)
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
                 .replace(/>/g, "&gt;")

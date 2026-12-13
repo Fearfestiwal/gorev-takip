@@ -1,4 +1,18 @@
-        const CLOUD_DB_URL = localStorage.getItem('cancerez_cloud_db_url') || "https://extendsclass.com/api/json-storage/bin/aecadfa";
+        const CLOUD_DB_URL = "";
+
+        function safeJsonParse(raw, fallback) {
+            if (raw === null || raw === undefined || raw === '') return fallback;
+            try {
+                const parsed = JSON.parse(raw);
+                return (parsed === null || parsed === undefined) ? fallback : parsed;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function trLower(str) {
+            return String(str || '').trim().toLocaleLowerCase('tr-TR');
+        }
 
         // Supabase 7/24 Bulut Entegrasyonu
         let supabaseClient = null;
@@ -18,10 +32,14 @@
         const DEFAULT_INIT_TEAM = [
             { id: 1, name: "Ahmet Can", role: "Şube Sorumlusu", phone: "05551234567", pin: "1978", status: "aktif" }
         ];
-        let teamMembers = JSON.parse(localStorage.getItem('task_team_members')) || [];
-        if (!teamMembers || teamMembers.length === 0) {
+        const isStorageInitialized = localStorage.getItem('cancerez_storage_initialized') === 'true';
+        const rawStoredTeam = localStorage.getItem('task_team_members');
+        let teamMembers = safeJsonParse(rawStoredTeam, []);
+        if (!Array.isArray(teamMembers)) teamMembers = [];
+        if (rawStoredTeam === null && !isStorageInitialized && teamMembers.length === 0) {
             teamMembers = DEFAULT_INIT_TEAM;
             localStorage.setItem('task_team_members', JSON.stringify(teamMembers));
+            localStorage.setItem('cancerez_storage_initialized', 'true');
         }
         let currentGeneratedOtp = null;
 
@@ -32,7 +50,7 @@
             populateStaffSelect(); // Sunucudan gelen akıllı birleştirilmiş listeyle güncelle
 
             // Kayıtlı bir yönetici e-postası varsa input'a hazır getir
-            const savedAccount = JSON.parse(localStorage.getItem('cancerez_admin_account') || 'null');
+            const savedAccount = safeJsonParse(localStorage.getItem('cancerez_admin_account'), null);
             if (savedAccount && savedAccount.email) {
                 document.getElementById('adminLoginEmail').value = savedAccount.email;
             } else {
@@ -163,28 +181,20 @@
         }
 
         // ================= YÖNETİCİ GİRİŞİ =================
-        function quickAdmin1978() {
-            const passInp = document.getElementById('adminLoginPassword');
-            if (passInp) passInp.value = '1978';
-            handleAdminLoginSubmit();
-        }
-
         function handleAdminLoginSubmit(e) {
             if (e) e.preventDefault();
-            const emailInp = document.getElementById('adminLoginEmail');
             const passInp = document.getElementById('adminLoginPassword');
-            const email = (emailInp ? emailInp.value : '').trim();
             const password = (passInp ? passInp.value : '').trim();
             const remEl = document.getElementById('adminRememberMe');
             const rememberMe = remEl ? (remEl.value === 'true' || remEl.checked === true) : true;
 
-            const savedAccount = JSON.parse(localStorage.getItem('cancerez_admin_account') || 'null');
-            const currentPass = localStorage.getItem('cancerez_admin_password') || '1978';
+            const savedAccount = safeJsonParse(localStorage.getItem('cancerez_admin_account'), null);
+            const currentPass = (localStorage.getItem('cancerez_admin_password') || '1978').trim();
 
             let isValid = false;
 
-            // 1. Şifre 1978, cankardesler, e-postaya 1978 yazılmışsa, boş bırakılmış ve varsayılan 1978 ise veya özel şifre ise GİRİŞ YAP
-            if (password === '1978' || email === '1978' || password === 'cankardesler' || email === 'cankardesler' || (currentPass && password === currentPass) || (savedAccount && savedAccount.password === password) || (!password && currentPass === '1978')) {
+            // Sadece kayıtlı yönetici şifresiyle giriş yapılabilir (ilk kurulumda varsayılan '1978')
+            if (password && (password === currentPass || (savedAccount && savedAccount.password && password === savedAccount.password))) {
                 isValid = true;
             }
 
@@ -232,11 +242,10 @@
             const encodedBody = encodeURIComponent(body);
             const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodedTo}&su=${encodedSu}&body=${encodedBody}`;
 
-            // Kullanıcıya kodu da ekranda güvenle göster (mail açılmasa bile kilitlenmesin)
-            alert(`✅ 6 Haneli Güvenlik Aktivasyon Kodunuz Üretildi:\n\n👉  ${currentGeneratedOtp}  👈\n\nAyrıca e-posta teyidi için Gmail sayfanız açılıyor...`);
-            
-            document.getElementById('regOtpInput').value = currentGeneratedOtp;
-            document.getElementById('otpStatusHint').innerHTML = `Aktivasyon kodunuz üretildi: <strong class="text-[#A6192E] font-mono text-sm">${currentGeneratedOtp}</strong>`;
+            const hint = document.getElementById('otpStatusHint');
+            if (hint) {
+                hint.textContent = "Gmail taslağı açıldı. Lütfen Gmail ekranında görünen 6 haneli aktivasyon kodunu yukarıdaki kutucuğa kendiniz giriniz.";
+            }
 
             window.open(gmailUrl, '_blank');
         }
@@ -261,6 +270,17 @@
                 errEl.innerText = "Lütfen önce 'Kod Üret & Gmail Aç' butonuna tıklayarak aktivasyon kodunu onaylayınız!";
                 errEl.classList.remove('hidden');
                 return;
+            }
+
+            // Özel bir yönetici şifresi zaten belirlenmişse mevcut şifre doğrulaması iste
+            const existingPass = (localStorage.getItem('cancerez_admin_password') || '1978').trim();
+            if (existingPass && existingPass !== '1978') {
+                const curVerify = prompt("Sistemde zaten özel bir yönetici şifresi tanımlı.\n\nŞifreyi güncellemek için lütfen MEVCUT yönetici şifrenizi giriniz:");
+                if (curVerify === null || curVerify.trim() !== existingPass) {
+                    errEl.innerText = "Mevcut yönetici şifresi doğrulanamadı! Şifre değiştirilemedi.";
+                    errEl.classList.remove('hidden');
+                    return;
+                }
             }
 
             // Hesabı Kaydet
@@ -296,10 +316,10 @@
                 return;
             }
 
-            const member = teamMembers.find(m => m.name.toLowerCase().trim() === selectedName.toLowerCase().trim());
+            const member = teamMembers.find(m => trLower(m.name) === trLower(selectedName));
             const correctPin = (member && member.pin) ? String(member.pin).trim() : '1978';
 
-            if (enteredPin === correctPin || enteredPin === '1978' || enteredPin === 'cankardesler') {
+            if (enteredPin && enteredPin === correctPin) {
                 // Personel giriş yaptığı için yöneticiye ait tüm geçiş yetkilerini kesin olarak sıfırla!
                 sessionStorage.removeItem('cancerez_manager_viewing_staff');
                 sessionStorage.removeItem('cancerez_admin_auth');
@@ -361,7 +381,7 @@
             }
 
             // İsim daha önce eklenmiş mi kontrol et
-            const existing = teamMembers.find(m => m.name.toLowerCase().trim() === name.toLowerCase().trim());
+            const existing = teamMembers.find(m => trLower(m.name) === trLower(name));
             if (existing) {
                 errBox.innerText = `"${name}" adına kayıtlı bir personel profili zaten var! Lütfen listeden adınızı seçip giriş yapınız.`;
                 errBox.classList.remove('hidden');
@@ -383,9 +403,10 @@
             };
 
             // Silinenler listesinde bu isim varsa kaldır
-            let deletedNames = getDeletedMemberNames().filter(n => n !== name.toLowerCase().trim());
+            let deletedNames = getDeletedMemberNames().filter(n => trLower(n) !== trLower(name));
             localStorage.setItem('task_deleted_member_names', JSON.stringify(deletedNames));
             localStorage.setItem('cancerez_last_local_action', String(Date.now()));
+            localStorage.setItem('cancerez_storage_initialized', 'true');
 
             teamMembers.push(newMember);
             localStorage.setItem('task_team_members', JSON.stringify(teamMembers));
@@ -413,7 +434,7 @@
             if (supabaseClient) {
                 try {
                     const teamRows = newTeam.map((m, idx) => ({
-                        id: Number(m.id || (idx + 1)),
+                        id: Number(m.id || (Date.now() + idx)),
                         name: m.name,
                         title: m.title || m.role || 'Personel',
                         department: m.department || 'Şube Operasyon',
@@ -422,78 +443,78 @@
                         pin: m.pin || '1978',
                         status: m.status || 'aktif'
                     }));
-                    await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    const { error: teamErr } = await supabaseClient.from('cancerez_team').upsert(teamRows, { onConflict: 'id' });
+                    if (teamErr) console.warn("Supabase push team error:", teamErr);
+                    const { error: delErr } = await supabaseClient.from('cancerez_settings').upsert([
+                        { key: 'deleted_member_names', value: JSON.stringify(getDeletedMemberNames()), updated_at: new Date().toISOString() }
+                    ], { onConflict: 'key' });
+                    if (delErr) console.warn("Supabase push deleted_member_names error:", delErr);
                 } catch(e) {
                     console.warn("Supabase push team:", e);
                 }
             }
 
-            const rawData = {
-                tasks: JSON.parse(localStorage.getItem('task_items') || '[]'),
-                team: newTeam,
-                notes: localStorage.getItem('task_management_notes') || '',
-                adminPassword: localStorage.getItem('cancerez_admin_password') || '1978'
-            };
-            try {
-                await fetch(CLOUD_DB_URL, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-                    body: JSON.stringify(rawData)
-                });
-            } catch(e) {}
+            // Yerel şirket sunucusunda mevcut tasks/notes/adminPassword verilerini EZMEDEN sadece team alanını birleştir
             if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.port === '8080') {
                 try {
+                    let remoteData = {};
+                    const existingRes = await fetch('/api/data');
+                    if (existingRes.ok) {
+                        remoteData = await existingRes.json();
+                    }
+                    const mergedTeam = mergeTeamMembers(newTeam, Array.isArray(remoteData.team) ? remoteData.team : []);
+                    const payload = {
+                        ...remoteData,
+                        team: mergedTeam
+                    };
                     await fetch('/api/data', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(rawData)
+                        body: JSON.stringify(payload)
                     });
                 } catch(e) {}
             }
         }
 
         function getDeletedMemberNames() {
-            try {
-                return JSON.parse(localStorage.getItem('task_deleted_member_names') || '[]');
-            } catch(e) {
-                return [];
-            }
+            const parsed = safeJsonParse(localStorage.getItem('task_deleted_member_names'), []);
+            return Array.isArray(parsed) ? parsed : [];
         }
 
         // AKILLI BİRLEŞTİRME (Smart Merge):
-        // Sunucudan gelen liste, yerelde kayıt edilmiş personelleri ASLA silemez!
+        // Yerelde yeni eklenen personeller korunur; mevcut personellerde sunucudaki güncel bilgiler (PIN, rol vb.) önceliklidir.
         function mergeTeamMembers(localList, serverList) {
             if (!Array.isArray(localList)) localList = [];
             if (!Array.isArray(serverList)) serverList = [];
-            const deletedNames = getDeletedMemberNames();
+            const deletedNames = getDeletedMemberNames().map(trLower);
             const map = new Map();
 
-            // 1. Önce sunucudaki personelleri ekle (silinmemiş olanlar)
-            serverList.forEach(m => {
+            // 1. Önce yerel personelleri ekle (silinmemiş olanlar)
+            localList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = trLower(m.name);
                     if (!deletedNames.includes(key)) {
                         map.set(key, { ...m });
                     }
                 }
             });
 
-            // 2. Ardından yerel personelleri ekle / birleştir (yerel personeller daima korunur)
-            localList.forEach(m => {
+            // 2. Ardından sunucudaki personelleri birleştir (sunucu güncellemeleri önceliklidir)
+            serverList.forEach(m => {
                 if (m && m.name) {
-                    const key = m.name.toLowerCase().trim();
+                    const key = trLower(m.name);
                     if (!deletedNames.includes(key)) {
                         if (map.has(key)) {
-                            const existing = map.get(key);
+                            const localExisting = map.get(key);
                             map.set(key, {
-                                ...existing,
+                                ...localExisting,
                                 ...m,
-                                pin: m.pin || existing.pin || '1978',
-                                phone: m.phone || existing.phone || '',
-                                email: m.email || existing.email || '',
-                                title: m.title || existing.title || m.role || existing.role || 'Personel',
-                                role: m.role || existing.role || m.title || existing.title || 'Personel',
-                                status: m.status || existing.status || 'aktif'
+                                pin: m.pin || localExisting.pin || '1978',
+                                phone: m.phone || localExisting.phone || '',
+                                email: m.email || localExisting.email || '',
+                                title: m.title || m.role || localExisting.title || localExisting.role || 'Personel',
+                                role: m.role || m.title || localExisting.role || localExisting.title || 'Personel',
+                                status: m.status || localExisting.status || 'aktif'
                             });
                         } else {
                             map.set(key, { ...m });
@@ -507,17 +528,17 @@
 
         // Ekip Üyelerini Doldur
         async function fetchTeamMembers() {
-            const localTeam = JSON.parse(localStorage.getItem('task_team_members') || '[]');
+            const localTeam = safeJsonParse(localStorage.getItem('task_team_members'), []);
             let serverTeam = [];
 
             if (supabaseClient) {
                 try {
-                    const { data: sTeam } = await supabaseClient.from('cancerez_team').select('*');
-                    if (Array.isArray(sTeam) && sTeam.length > 0) {
+                    const { data: sTeam, error: tErr } = await supabaseClient.from('cancerez_team').select('*');
+                    if (!tErr && Array.isArray(sTeam) && sTeam.length > 0) {
                         serverTeam = sTeam;
                     }
-                    const { data: sSettings } = await supabaseClient.from('cancerez_settings').select('*');
-                    if (Array.isArray(sSettings)) {
+                    const { data: sSettings, error: sErr } = await supabaseClient.from('cancerez_settings').select('*');
+                    if (!sErr && Array.isArray(sSettings)) {
                         const pObj = sSettings.find(s => s.key === 'admin_password');
                         if (pObj && pObj.value) localStorage.setItem('cancerez_admin_password', pObj.value);
                     }
@@ -534,7 +555,7 @@
                             const d = await res.json();
                             if (Array.isArray(d.team)) serverTeam = d.team;
                         }
-                    } else {
+                    } else if (CLOUD_DB_URL) {
                         const cacheBuster = (CLOUD_DB_URL.includes('?') ? '&' : '?') + '_ts=' + Date.now();
                         const res = await fetch(CLOUD_DB_URL + cacheBuster, { 
                             cache: 'no-store',
@@ -552,9 +573,15 @@
                 } catch(e) {}
             }
 
-            // Akıllı Birleştirme: Yerel personelleri ASLA ezme!
+            // Akıllı Birleştirme
             const merged = mergeTeamMembers(localTeam, serverTeam);
-            teamMembers = merged.length > 0 ? merged : DEFAULT_INIT_TEAM;
+            if (merged.length > 0) {
+                teamMembers = merged;
+            } else if (!isStorageInitialized && localStorage.getItem('task_team_members') === null) {
+                teamMembers = DEFAULT_INIT_TEAM;
+            } else {
+                teamMembers = [];
+            }
             localStorage.setItem('task_team_members', JSON.stringify(teamMembers));
 
             // Eğer yerelde sunucuda henüz bulunmayan yeni personeller varsa, bulutu da anında güncelle

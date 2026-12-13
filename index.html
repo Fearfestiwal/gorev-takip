@@ -48,10 +48,18 @@
                     if (match && match[1]) {
                         const jsonStr = decodeURIComponent(escape(atob(match[1])));
                         const parsed = JSON.parse(jsonStr);
-                        if (parsed.url && parsed.key) {
-                            localStorage.setItem('cancerez_supabase_url', parsed.url);
-                            localStorage.setItem('cancerez_supabase_key', parsed.key);
-                            console.log("Supabase bulut yapılandırması link üzerinden otomatik yüklendi!");
+                        const rawUrl = (parsed && typeof parsed.url === 'string') ? parsed.url.trim().replace(/\/+$/, '') : '';
+                        const rawKey = (parsed && typeof parsed.key === 'string') ? parsed.key.trim() : '';
+                        const isValidSupabaseUrl = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(rawUrl);
+                        if (isValidSupabaseUrl && rawKey.length >= 20) {
+                            const host = new URL(rawUrl).host;
+                            if (confirm(`Bu bağlantı cihazınızı şu Supabase bulut sunucusuna bağlamak istiyor:\n\n${host}\n\nOnaylıyor musunuz?`)) {
+                                localStorage.setItem('cancerez_supabase_url', rawUrl);
+                                localStorage.setItem('cancerez_supabase_key', rawKey);
+                                console.log("Supabase bulut yapılandırması kullanıcı onayı ile yüklendi!");
+                            }
+                        } else {
+                            console.warn("Geçersiz cloud_setup URL veya anahtar reddedildi.");
                         }
                     }
                 } catch(e) {
@@ -64,12 +72,16 @@
 
             const urlParams = new URLSearchParams(window.location.search);
             const forceLogout = urlParams.get('logout') === 'true';
+            const stayOnPortal = urlParams.get('portal') === '1';
             if (forceLogout) {
                 localStorage.removeItem('cancerez_active_role');
                 localStorage.removeItem('cancerez_remember_admin');
                 localStorage.removeItem('cancerez_remember_staff_user');
                 sessionStorage.clear();
                 window.history.replaceState({}, document.title, window.location.pathname);
+                return;
+            }
+            if (stayOnPortal) {
                 return;
             }
 

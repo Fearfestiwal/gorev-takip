@@ -165,8 +165,13 @@
             (function() {
                 try {
                     var role = localStorage.getItem('cancerez_active_role');
-                    if (role === 'staff' || sessionStorage.getItem('cancerez_admin_auth') !== 'true') {
+                    var rememberAdmin = localStorage.getItem('cancerez_remember_admin') === 'true';
+                    var hasSession = sessionStorage.getItem('cancerez_admin_auth') === 'true';
+                    if (role === 'staff' || (!hasSession && !rememberAdmin)) {
                         return;
+                    }
+                    if (rememberAdmin && !hasSession) {
+                        sessionStorage.setItem('cancerez_admin_auth', 'true');
                     }
                     document.getElementById('adminAuthOverlay').style.setProperty('display', 'none', 'important');
                 } catch(e) {}
@@ -247,7 +252,7 @@
                 <div class="flex items-center justify-between min-h-[3.5rem] sm:min-h-[4.25rem] py-1.5 sm:py-2 gap-2">
                     <!-- Sol Logo & Başlık (CAN ÇEREZ 1978) -->
                     <div class="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
-                        <a href="index.html" class="flex items-center gap-2 sm:gap-3 group min-w-0">
+                        <a href="index.html?portal=1" class="flex items-center gap-2 sm:gap-3 group min-w-0">
                             <img src="logo.svg" alt="CAN ÇEREZ 1978" class="h-8 sm:h-11 w-auto object-contain transition-transform group-hover:scale-105 shrink-0">
                             <div class="hidden sm:block min-w-0">
                                 <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
@@ -510,7 +515,7 @@
                     </div>
                 </div>
 
-                <div onclick="filterTasksByQuickType('Devam Ediyor')" title="Bekleyen görevleri listele" class="bg-white rounded-2xl p-3 sm:p-5 shadow-xs border border-[#FFBF3F]/40 bg-[#FFFDF7] hover:border-[#FFBF3F] hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 overflow-hidden group">
+                <div onclick="filterTasksByQuickType('Bekleyen')" title="Bekleyen görevleri listele" class="bg-white rounded-2xl p-3 sm:p-5 shadow-xs border border-[#FFBF3F]/40 bg-[#FFFDF7] hover:border-[#FFBF3F] hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 overflow-hidden group">
                     <div class="min-w-0 flex-1">
                         <span class="text-[10px] sm:text-xs font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1 truncate">
                             <i class="fa-solid fa-hourglass-half shrink-0"></i> <span class="truncate">Bekleyen İşler</span>
@@ -685,6 +690,7 @@
                     <div>
                         <select id="statusFilter" onchange="renderApp()" class="w-full px-3 py-2 text-xs rounded-xl border border-[#E8DFC8] bg-[#FAF7F2] focus:outline-none focus:ring-2 focus:ring-[#A6192E]/20 focus:border-[#A6192E] text-[#31261D] font-medium">
                             <option value="ALL">Tüm Durumlar (Son 1 Ay)</option>
+                            <option value="Bekleyen">⏳ Bekleyenler (Açık &amp; Devam Eden)</option>
                             <option value="Açık">Sadece Açık Görevler</option>
                             <option value="Devam Ediyor">Devam Edenler</option>
                             <option value="ThisWeek">⚡ Bu Hafta (Koordinasyon)</option>
@@ -1061,7 +1067,7 @@
                                     <span>Giriş PIN Kodu *</span>
                                     <span class="text-[9px] text-[#A6192E] font-normal">Personel Şifresi</span>
                                 </label>
-                                <input type="text" id="personPin" value="1978" placeholder="1978" maxlength="6" required class="w-full px-3 py-2 rounded-xl border border-[#FFBF3F]/60 bg-[#FFFDF7] text-[#31261D] font-bold text-center tracking-widest focus:outline-none focus:ring-2 focus:ring-[#FFBF3F]">
+                                <input type="text" id="personPin" value="1978" placeholder="1978" maxlength="10" required class="w-full px-3 py-2 rounded-xl border border-[#FFBF3F]/60 bg-[#FFFDF7] text-[#31261D] font-bold text-center tracking-widest focus:outline-none focus:ring-2 focus:ring-[#FFBF3F]">
                             </div>
                         </div>
                         <div class="flex items-center justify-end gap-2 pt-1">

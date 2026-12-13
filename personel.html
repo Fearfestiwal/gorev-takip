@@ -329,7 +329,7 @@
                 </div>
 
                 <form onsubmit="handlePinSubmit(event)" class="space-y-3 pt-1">
-                    <input type="password" id="staffPinInput" placeholder="PIN Kodu..." maxlength="6" autofocus required
+                    <input type="password" id="staffPinInput" placeholder="PIN Kodu..." maxlength="10" autofocus required
                            class="w-full px-4 py-3 bg-[#1C140E] border border-[#FFBF3F]/40 rounded-2xl text-center text-white text-lg tracking-[0.3em] font-mono focus:outline-none focus:ring-2 focus:ring-[#FFBF3F] placeholder:tracking-normal placeholder:text-stone-500 placeholder:text-sm">
 
                     <div id="staffPinError" class="hidden text-xs text-rose-200 font-bold bg-[#A6192E]/40 border border-[#A6192E] p-2 rounded-xl">
@@ -479,12 +479,12 @@
             <form onsubmit="handleStaffPinChange(event)" class="p-6 space-y-4 text-xs text-[#31261D]">
                 <div>
                     <label class="block font-bold text-[#31261D] text-xs mb-1">Mevcut PIN Kodunuz *</label>
-                    <input type="password" id="modalStaffCurPin" placeholder="Mevcut PIN Kodunuz" maxlength="6" required
+                    <input type="password" id="modalStaffCurPin" placeholder="Mevcut PIN Kodunuz" maxlength="10" required
                            class="w-full px-3.5 py-2.5 rounded-xl border border-[#E8DFC8] bg-[#FAF7F2] text-center text-[#31261D] text-base font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-[#A6192E]/20 focus:border-[#A6192E]">
                 </div>
                 <div>
-                    <label class="block font-bold text-[#31261D] text-xs mb-1">Yeni PIN Kodunuz * (4 haneli)</label>
-                    <input type="password" id="modalStaffNewPin" placeholder="Örn: 1234" maxlength="6" required minlength="4"
+                    <label class="block font-bold text-[#31261D] text-xs mb-1">Yeni PIN Kodunuz * (En az 4 hane)</label>
+                    <input type="password" id="modalStaffNewPin" placeholder="Örn: 1234" maxlength="10" required minlength="4"
                            class="w-full px-3.5 py-2.5 rounded-xl border border-[#E8DFC8] bg-[#FAF7F2] text-center text-[#31261D] text-base font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-[#A6192E]/20 focus:border-[#A6192E]">
                 </div>
 
